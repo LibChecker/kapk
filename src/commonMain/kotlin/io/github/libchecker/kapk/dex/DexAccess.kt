@@ -11,6 +11,7 @@ import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.checkRange
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -64,13 +65,16 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
         checkRange(file.size, offset, length)
     }
 
-    suspend fun string(index: Int, maxChars: Int, prefix: Boolean): String? {
+    suspend fun string(index: Int, maxChars: Int, prefix: Boolean): String? =
+        decode(index, maxChars, prefix, false)
+
+    private suspend fun decode(index: Int, maxChars: Int, prefix: Boolean, prepaid: Boolean): String? {
         require(maxChars >= 0)
         val context = currentCoroutineContext()
         context.ensureActive()
         val slot = index and (cache.size - 1)
-        if (index >= 0 && indices[slot] == index) {
-            val cached = checkNotNull(cache[slot])
+        val validated = index >= 0 && indices[slot] == index
+        if (validated) cache[slot]?.let { cached ->
             return if (prefix) cached.take(maxChars) else cached.takeIf { it.length <= maxChars }
         }
         val offset = input.read(file.strings.at(index), 4).readU32Le()
@@ -81,8 +85,10 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
         require(chars < file.size - body) { "Impossible DEX string length" }
         if (!prefix && chars > maxChars) return null
         val n = minOf(chars, maxChars)
-        if (n > charsLeft || n > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
-        charsLeft -= n
+        if (!validated && !prepaid) {
+            if (n > charsLeft || n > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
+            charsLeft -= n
+        }
         val encoded = input.read(body, minOf(file.size - body, 3L * n + 1).toInt())
         val result = encoded.readAscii(n) ?: CharArray(n) { i ->
             if (i % 4096 == 0) context.ensureActive()
@@ -90,7 +96,7 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
         }.concatToString()
         if (n == chars) {
             require(encoded.readU8() == 0) { "Unterminated DEX string" }
-            if (n <= 256) {
+            if (n <= 256 && (!prepaid || validated)) {
                 cache[slot] = result
                 indices[slot] = index
             }
@@ -105,7 +111,7 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
         val context = currentCoroutineContext()
         context.ensureActive()
         val slot = index and (cache.size - 1)
-        if (indices[slot] == index) return checkNotNull(cache[slot]).compareTo(target)
+        if (indices[slot] == index) return (cache[slot] ?: text(index)).compareTo(target)
         val offset = input.read(file.strings.at(index), 4).readU32Le()
         data(offset, 2)
         val length = input.read(offset, minOf(5L, file.size - offset).toInt())
@@ -149,6 +155,66 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
             }
         }
         return null
+    }
+
+    /** Short validated strings may occupy a cache slot before materialization.
+     * Check the entire MUTF-8 string even if the first character excludes a match.
+     */
+    fun typeMatches(
+        bytes: BinaryReader,
+        typeId: Int,
+        name: String?,
+        exact: Boolean,
+        context: CoroutineContext,
+    ): Boolean {
+        bytes.seek(file.types.at(typeId).checkedInt())
+        val index = bytes.readU32Le().checkedInt()
+        return stringMatches(bytes, index, name, exact, context)
+    }
+
+    fun stringMatches(
+        bytes: BinaryReader,
+        index: Int,
+        name: String?,
+        exact: Boolean,
+        context: CoroutineContext,
+    ): Boolean {
+        val slot = index and (cache.size - 1)
+        val validated = indices[slot] == index
+        if (validated) cache[slot]?.let {
+            return name == null || (if (exact) it == name else it.startsWith(name))
+        }
+        bytes.seek(file.strings.at(index).checkedInt())
+        val offset = bytes.readU32Le()
+        data(offset, 2)
+        bytes.seek(offset.checkedInt())
+        val count = bytes.uleb()
+        require(count < bytes.remaining) { "Impossible DEX string length" }
+        if (!validated) {
+            if (count > charsLeft || count > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
+            charsLeft -= count
+        }
+        val length = name?.length ?: 0
+        var match = if (exact) count == length else count >= length
+        for (i in 0 until count) {
+            if (i % 4096 == 0) context.ensureActive()
+            val c = bytes.mutfChar()
+            if (name != null && i < length && c != name[i]) match = false
+        }
+        require(bytes.readU8() == 0) { "Unterminated DEX string" }
+        if (count <= 256) {
+            indices[slot] = index
+            cache[slot] = if (match && exact) name else null
+        }
+        return match
+    }
+
+    /** Called only for the class owner validated by this projection. Its cache slot may have
+     * been evicted while decoding the requested elements. Do not charge the same access twice.
+     */
+    suspend fun materializeOwner(index: Int): String {
+        val id = input.read(file.types.at(index), 4).readU32Le().checkedInt()
+        return checkNotNull(decode(id, Int.MAX_VALUE, false, true))
     }
 
     suspend fun type(index: Int) = text(input.read(file.types.at(index), 4).readU32Le().checkedInt())

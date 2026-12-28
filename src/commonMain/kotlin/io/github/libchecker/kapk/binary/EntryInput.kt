@@ -80,9 +80,6 @@ internal class DexBuffer(private val archive: ApkArchive, private val capacity: 
             ByteArray(length).also { buffer = it }
         }
         archive.zip.readDeflated(entry, output)
-        return BinaryInput { offset, count ->
-            checkRange(entry.size, offset, count.toLong())
-            BinaryReader(output, offset.toInt(), count)
-        }
+        return MemoryInput(output, size)
     }
 }

@@ -213,6 +213,10 @@ timings. See [DEX measurements](benchmarks/README.md#dex-measurements).
   immutable, entry-clipped page windows for interleaved DEX tables.
 - Keep the descriptor stream forward-only. Do not infer class definitions
   from type IDs. A scan stopped by request cannot certify the remaining CRC.
+- Keep in-memory DEX projections equivalent to the paged reader. Check
+  the entire MUTF-8 string even after a prefix mismatch. Charge skipped
+  annotation subtrees for their records and enforce depth and width limits.
+  A validated string slot can defer allocating the Kotlin string.
 - Check the actual instrumentation test count. A runner installation
   failure can leave Gradle reporting success with zero tests. If the
   device appears twice, select the USB transport explicitly.

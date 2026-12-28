@@ -49,15 +49,24 @@ internal class DexScanner(
         if (indexed) {
             visitIndex(checkNotNull(index), candidates)
         } else if (reader != null || candidates.isNotEmpty()) {
+            val projection = ClassProjection.create(dex, query.annotations, candidates, currentCoroutineContext())
             walker.walk({ type, ordinal, definition ->
                 if (reader != null) {
                     try {
-                        reader.visitClass(definition) { annotations.add(it) }
+                        if (projection != null) {
+                            projection.annotations(type, definition, query.annotations.elements, annotations)
+                        } else reader.visitClass(definition) { annotations.add(it) }
                     } catch (e: Exception) {
                         walker.record("class $ordinal annotations", e)
                     }
                 }
-                if (hits.size < eligibleGroups) beginClass(type, ordinal, candidates) else pending.clear()
+                if (hits.size < eligibleGroups && projection?.acceptsOwner(type) == false) {
+                    pending.clear()
+                    return@walk false
+                }
+                if (hits.size < eligibleGroups) {
+                    beginClass(type, ordinal, candidates, projection?.checksPrefix == true)
+                } else pending.clear()
                 if (reader == null && finished()) walker.stop()
                 pending.isNotEmpty()
             }) { method ->
@@ -122,17 +131,22 @@ internal class DexScanner(
 
     private suspend fun owner(): String = descriptor ?: dex.type(ownerIndex).also { descriptor = it }
 
-    private suspend fun beginClass(type: Int, ordinal: Int, candidates: List<Candidate>) {
+    private suspend fun beginClass(
+        type: Int,
+        ordinal: Int,
+        candidates: List<Candidate>,
+        checkedPrefix: Boolean = false,
+    ) {
         ownerIndex = type
         classIndex = ordinal
-        descriptor = null
+        descriptor = if (checkedPrefix) dex.materializeOwner(type) else null
         pending.clear()
         for (candidate in candidates) {
             if (candidate.group in hits) continue
             val filter = candidate.filter
             if (candidate.ownerId != null && candidate.ownerId != type) continue
             if (candidate.ownerId == null && filter.owner != null && filter.owner != owner()) continue
-            if (filter.ownerPrefix != null && !owner().startsWith(filter.ownerPrefix)) continue
+            if (!checkedPrefix && filter.ownerPrefix != null && !owner().startsWith(filter.ownerPrefix)) continue
             candidate.stringUse = null
             candidate.methodUse = null
             if (candidate.classOnly) hit(candidate) else pending += candidate

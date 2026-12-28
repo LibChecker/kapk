@@ -6,15 +6,28 @@ import io.github.libchecker.kapk.DexAnnotationSite
 import io.github.libchecker.kapk.DexReferenceKind
 import io.github.libchecker.kapk.DexValue
 import io.github.libchecker.kapk.DexVisibility
+import io.github.libchecker.kapk.binary.MemoryInput
 import io.github.libchecker.kapk.binary.checkedInt
 import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal fun DexAccess.checkedClassSet(directory: Long, reader: BinaryReader): Long {
+    val classSet = reader.readU32Le()
+    val fields = reader.readU32Le().checkedInt()
+    val methods = reader.readU32Le().checkedInt()
+    val params = reader.readU32Le().checkedInt()
+    require(fields <= header.fields && methods <= header.methods && params <= header.methods)
+    data(directory + 16, 8L * (fields.toLong() + methods + params), 4)
+    return classSet
+}
+
 internal class AnnotationReader(private val dex: DexAccess, private val query: DexAnnotationQuery) {
     private val input = dex.file.input
+    private val skip = if (query.elements != null) (input as? MemoryInput)?.cursor() else null
 
     suspend fun visit(emit: (DexAnnotation) -> Unit) {
         if (query.sites.isEmpty() || query.types?.isEmpty() == true) return
@@ -36,16 +49,16 @@ internal class AnnotationReader(private val dex: DexAccess, private val query: D
         if (query.owners != null && owner !in query.owners) return
         dex.data(directory, 16, 4)
         val header = input.read(directory, 16)
-        val classSet = header.readU32Le()
-        val fields = header.readU32Le().checkedInt()
-        val methods = header.readU32Le().checkedInt()
-        val params = header.readU32Le().checkedInt()
-        require(fields <= dex.header.fields && methods <= dex.header.methods && params <= dex.header.methods)
-        var cursor = directory + 16
-        dex.data(cursor, 8L * (fields.toLong() + methods + params), 4)
+        val classSet = dex.checkedClassSet(directory, header)
         if (DexAnnotationSite.CLASS in query.sites && classSet != 0L) {
             readSet(classSet, owner, DexAnnotationSite.CLASS, null, null, emit)
         }
+        if (query.sites.size == 1 && DexAnnotationSite.CLASS in query.sites) return
+        header.seek(4)
+        val fields = header.readU32Le().checkedInt()
+        val methods = header.readU32Le().checkedInt()
+        val params = header.readU32Le().checkedInt()
+        var cursor = directory + 16
         suspend fun members(site: DexAnnotationSite, count: Int) {
             val start = cursor
             cursor += count * 8L
@@ -104,30 +117,90 @@ internal class AnnotationReader(private val dex: DexAccess, private val query: D
             previous = typeIndex
             val type = dex.type(typeIndex)
             if (query.types != null && type !in query.types) return@repeat
-            val fields = EncodedValues(dex, cursor).elements(0, query.elements, true)
+            val fields = EncodedValues(dex, cursor, skip).elements(0, query.elements, true)
             emit(DexAnnotation(owner, site, member, parameter, DexVisibility.entries[visibility], type, fields))
         }
     }
 }
 
-internal class EncodedValues(private val dex: DexAccess, private val cursor: DexCursor) {
+internal class EncodedValues(
+    private val dex: DexAccess,
+    private val cursor: DexCursor,
+    private val skip: BinaryReader? = null,
+) {
     suspend fun elements(depth: Int, names: Set<String>?, keep: Boolean): Map<String, DexValue> {
         val count = cursor.index()
         require(count <= dex.header.strings)
         dex.charge(count)
         val result = mutableMapOf<String, DexValue>()
+        val context = currentCoroutineContext()
+        val only = names?.singleOrNull()
         var previous = -1
         repeat(count) {
             val index = cursor.index()
             require(index > previous)
             previous = index
             dex.file.strings.at(index)
-            val name = if (keep) dex.text(index) else null
+            val name = when {
+                !keep -> null
+                only != null && skip != null -> only.takeIf { dex.stringMatches(skip, index, only, true, context) }
+                else -> dex.text(index)
+            }
             val selected = name != null && (names == null || name in names)
-            val value = value(depth, selected)
-            if (selected) result[checkNotNull(name)] = checkNotNull(value)
+            if (!selected && skip != null) {
+                skip.seek(cursor.position.checkedInt())
+                skipValue(skip, depth, context)
+                cursor.advanceTo(skip.position)
+            } else {
+                val value = value(depth, selected)
+                if (selected) result[checkNotNull(name)] = checkNotNull(value)
+            }
         }
         return result
+    }
+
+    private fun valueWidth(kind: Int) = when (kind) {
+        0 -> 1
+        2, 3 -> 2
+        4, 0x10, in 0x15..0x1b -> 4
+        6, 0x11 -> 8
+        else -> throw IllegalArgumentException("Invalid DEX encoded value type $kind")
+    }
+
+    // Keep the same validation and work limits when skipping a subtree in resident input.
+    private fun skipValue(reader: BinaryReader, depth: Int, context: CoroutineContext) {
+        if (depth > dex.limits.maxValueDepth) throw BudgetExceeded(Limit.DEPTH)
+        dex.charge()
+        val h = reader.readU8()
+        val kind = h and 31
+        val arg = h ushr 5
+        when (kind) {
+            0x1f -> require(arg <= 1)
+            0x1e -> require(arg == 0)
+            0x1c, 0x1d -> {
+                require(arg == 0)
+                if (kind == 0x1d) dex.file.types.at(reader.uleb())
+                val count = reader.uleb()
+                if (kind == 0x1d) require(count <= dex.header.strings)
+                else require(count <= reader.remaining)
+                dex.charge(count)
+                var previous = -1
+                repeat(count) {
+                    if (it % 128 == 0) context.ensureActive()
+                    if (kind == 0x1d) {
+                        val key = reader.uleb()
+                        require(key > previous)
+                        dex.file.strings.at(key)
+                        previous = key
+                    }
+                    skipValue(reader, depth + 1, context)
+                }
+            }
+            else -> {
+                require(arg < valueWidth(kind))
+                reader.skip(arg + 1)
+            }
+        }
     }
 
     /** Skipped values still consume their encoded widths and the same nesting/work budgets. */
@@ -160,14 +233,7 @@ internal class EncodedValues(private val dex: DexAccess, private val cursor: Dex
             }
             return if (values == null) null else DexValue.ArrayValue(values)
         }
-        val maxWidth = when (kind) {
-            0 -> 1
-            2, 3 -> 2
-            4, 0x10, in 0x15..0x1b -> 4
-            6, 0x11 -> 8
-            else -> throw IllegalArgumentException("Invalid DEX encoded value type $kind")
-        }
-        require(arg < maxWidth)
+        require(arg < valueWidth(kind))
         var bits = 0L
         for (i in 0..arg) bits = bits or (cursor.byte().toLong() shl (i * 8))
         if (!keep) return null

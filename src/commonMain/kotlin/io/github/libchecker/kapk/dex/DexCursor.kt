@@ -25,6 +25,17 @@ internal class DexCursor(private val dex: DexAccess, start: Long) {
         next = start + count
     }
 
+    fun advanceTo(offset: Int) {
+        val count = offset - position
+        require(count >= 0)
+        if (count <= buffer.remaining) {
+            buffer.skip(count.toInt())
+        } else {
+            buffer.seek(buffer.size)
+            next = offset.toLong()
+        }
+    }
+
     suspend fun byte(): Int {
         if (buffer.remaining == 0) refill()
         return buffer.readU8()
