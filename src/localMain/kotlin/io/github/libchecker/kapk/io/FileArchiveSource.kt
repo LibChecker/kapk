@@ -21,7 +21,7 @@ internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : ArchiveSo
     }
 
     override suspend fun readAt(offset: Long, count: Int): ByteArray {
-        checkRange(size, offset, count)
+        checkRange(size, offset, count.toLong())
         val context = currentCoroutineContext()
         context.ensureActive()
         if (count == 0) {
@@ -39,12 +39,11 @@ internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : ArchiveSo
         return bytes
     }
 
-    override suspend fun inflate(offset: Long, count: Int, maxOutput: Int): ByteArray {
+    override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
         checkRange(size, offset, count)
-        require(maxOutput >= 0)
         val context = currentCoroutineContext()
         val compressed = object : ForwardingSource(handle.source(offset)) {
-            var remaining = count.toLong()
+            var remaining = count
 
             override fun read(sink: Buffer, byteCount: Long): Long {
                 context.ensureActive()
@@ -55,15 +54,14 @@ internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : ArchiveSo
                 return n
             }
         }
-        return compressed.inflate(Inflater(true)).use { input ->
+        compressed.inflate(Inflater(true)).use { input ->
             val output = Buffer()
             while (true) {
                 context.ensureActive()
-                val n = input.read(output, minOf(8192L, maxOutput - output.size + 1))
+                val n = input.read(output, 8192L)
                 if (n == -1L) break
-                if (output.size > maxOutput) throw OutputLimitExceeded()
+                emit(output.readByteArray())
             }
-            output.readByteArray()
         }
     }
 

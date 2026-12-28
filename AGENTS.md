@@ -54,6 +54,16 @@ targets.
 
 ## I/O and ownership
 
+- Use one `ReadSession` per query and derive child ranges with
+  `session.root.slice(offset, length)`. All slices share the page cache and
+  `ReadBudget`. Close the session after its readers finish. The caller
+  retains ownership of the underlying `ArchiveSource`.
+- Keep `BinaryReader` windows short-lived. A single-page window references
+  the page even after eviction. A cross-page window copies its requested
+  bytes. The cache limit excludes windows retained by the caller.
+- Charge page misses including prefetch. Reserve the compressed range before
+  decoding and charge output chunks before delivery. Failed and cancelled
+  reads keep their charges. Consumers may receive a prefix before failure.
 - Use suspending reads at explicit offsets. Decode buffered primitives
   synchronously. Use checked 64-bit ranges and reject offsets that lose
   precision at the JavaScript boundary.

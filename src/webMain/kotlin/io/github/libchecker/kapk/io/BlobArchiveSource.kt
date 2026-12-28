@@ -35,7 +35,7 @@ internal class BlobArchiveSource(private val blob: Blob) : ArchiveSource {
         require(it in 0.0..9007199254740991.0 && it % 1.0 == 0.0)
     }.toLong()
 
-    private suspend fun range(offset: Long, count: Int): Blob {
+    private suspend fun range(offset: Long, count: Long): Blob {
         check(!closed)
         checkRange(size, offset, count)
         currentCoroutineContext().ensureActive()
@@ -43,35 +43,29 @@ internal class BlobArchiveSource(private val blob: Blob) : ArchiveSource {
     }
 
     override suspend fun readAt(offset: Long, count: Int): ByteArray {
-        val data = bytes(range(offset, count)).await()
+        val data = bytes(range(offset, count.toLong())).await()
         check(data.length == count)
         return ByteArray(count) { data[it] }
     }
 
-    override suspend fun inflate(offset: Long, count: Int, maxOutput: Int): ByteArray {
-        require(maxOutput >= 0)
+    override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
         val reader = inflater(range(offset, count))
             ?: throw UnsupportedOperationException("DecompressionStream lacks deflate-raw support")
-        val chunks = mutableListOf<Int8Array>()
-        var total = 0
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val chunk = next(reader).await() ?: break
-                if (chunk.length > maxOutput - total) throw OutputLimitExceeded()
-                chunks.add(chunk)
-                total += chunk.length
+                var start = 0
+                while (start < chunk.length) {
+                    currentCoroutineContext().ensureActive()
+                    val length = minOf(8192, chunk.length - start)
+                    emit(ByteArray(length) { chunk[start + it] })
+                    start += length
+                }
             }
         } finally {
             cancel(reader)
         }
-        val output = ByteArray(total)
-        var position = 0
-        for (chunk in chunks) {
-            currentCoroutineContext().ensureActive()
-            for (i in 0 until chunk.length) output[position++] = chunk[i]
-        }
-        return output
     }
 
     override fun close() {

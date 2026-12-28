@@ -1,0 +1,66 @@
+package io.github.libchecker.kapk.io
+
+/** A synchronous cursor over a fixed window. Never exposes the cache's backing array. */
+internal class BinaryReader(
+    private val bytes: ByteArray,
+    private val start: Int = 0,
+    val size: Int = bytes.size - start,
+) {
+    init {
+        require(start >= 0 && size >= 0 && start <= bytes.size - size)
+    }
+
+    var position = 0
+        private set
+    val remaining get() = size - position
+
+    fun seek(offset: Int) {
+        require(offset in 0..size)
+        position = offset
+    }
+
+    private fun take(count: Int): Int {
+        require(count in 0..remaining) { "Read outside binary window" }
+        val index = start + position
+        position += count
+        return index
+    }
+
+    fun skip(count: Int) {
+        take(count)
+    }
+
+    fun readWindow(count: Int) = BinaryReader(bytes, take(count), count)
+
+    fun readBytes(count: Int): ByteArray {
+        val index = take(count)
+        return bytes.copyOfRange(index, index + count)
+    }
+
+    private fun byte(index: Int) = bytes[index].toInt() and 0xff
+
+    fun readU8() = byte(take(1))
+
+    fun readU16Le(): Int {
+        val i = take(2)
+        return byte(i) or (byte(i + 1) shl 8)
+    }
+
+    private fun u32(i: Int): Long {
+        val bits = byte(i) or (byte(i + 1) shl 8) or (byte(i + 2) shl 16) or (byte(i + 3) shl 24)
+        return bits.toLong() and 0xffffffffL
+    }
+
+    fun readU32Le() = u32(take(4))
+
+    fun readU64Le(): ULong {
+        val i = take(8)
+        return u32(i).toULong() or (u32(i + 4).toULong() shl 32)
+    }
+
+    fun readOffsetLe(): Long {
+        val value = readU64Le()
+        require(value <= Long.MAX_VALUE.toULong()) { "Offset exceeds signed 64-bit range" }
+        return value.toLong()
+    }
+}

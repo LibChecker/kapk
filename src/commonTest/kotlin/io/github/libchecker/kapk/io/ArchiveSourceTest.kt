@@ -9,6 +9,18 @@ import kotlin.test.assertFailsWith
 
 internal expect suspend fun withFixture(bytes: ByteArray, test: suspend (ArchiveSource) -> Unit)
 
+private suspend fun ArchiveSource.inflate(offset: Long, count: Int, maxOutput: Int): ByteArray {
+    val result = ByteArray(maxOutput)
+    var written = 0
+    ReadSession(this, ReadBudget(size, maxOutput.toLong())).use { session ->
+        session.root.inflateTo(offset, count.toLong()) { chunk ->
+            chunk.copyInto(result, written)
+            written += chunk.size
+        }
+    }
+    return result.copyOf(written)
+}
+
 class ArchiveSourceTest {
     private val prefix = byteArrayOf(0, -1, 42)
     private val suffix = byteArrayOf(-128, 17)
@@ -38,7 +50,7 @@ class ArchiveSourceTest {
     fun inflatesOnlyRequestedRangeAndLimitsOutput() = runTest {
         withFixture(bytes) { source ->
             val offset = prefix.size.toLong()
-            assertFailsWith<OutputLimitExceeded> {
+            assertFailsWith<BudgetExceeded> {
                 source.inflate(offset, compressed.size, plain.size - 1)
             }
             assertContentEquals(plain, source.inflate(offset, compressed.size, plain.size))

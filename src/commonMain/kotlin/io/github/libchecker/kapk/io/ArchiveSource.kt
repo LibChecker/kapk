@@ -6,12 +6,10 @@ internal interface ArchiveSource : AutoCloseable {
     /** Reads the entire range or fails, including when the underlying file shrinks. */
     suspend fun readAt(offset: Long, count: Int): ByteArray
 
-    /** Inflates a raw DEFLATE range. The output limit applies to actual bytes produced. */
-    suspend fun inflate(offset: Long, count: Int, maxOutput: Int): ByteArray
+    /** Delivers raw DEFLATE output in order. Each call has its own inflater. */
+    suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit)
 }
 
-internal fun checkRange(size: Long, offset: Long, count: Int) {
-    require(count >= 0 && offset >= 0 && offset <= size - count)
+internal fun checkRange(size: Long, offset: Long, count: Long) {
+    require(size >= 0 && count >= 0 && offset >= 0 && offset <= size - count)
 }
-
-internal class OutputLimitExceeded : Exception("DEFLATE output exceeds the configured limit")

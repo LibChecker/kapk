@@ -1,0 +1,116 @@
+package io.github.libchecker.kapk.io
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
+
+internal interface BoundedSource {
+    val size: Long
+    fun slice(offset: Long, length: Long): BoundedSource
+    suspend fun window(offset: Long, count: Int): BinaryReader
+    suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit)
+}
+
+/** Borrows the archive. Close after all queries finish, before closing the archive. */
+internal class ReadSession(
+    private val source: ArchiveSource,
+    val budget: ReadBudget,
+    private val pageSize: Int = minOf(64 * 1024, budget.maxWindowBytes),
+    private val maxPages: Int = 8,
+) : AutoCloseable {
+    init {
+        require(source.size >= 0 && pageSize in 1..budget.maxWindowBytes && maxPages > 0)
+    }
+
+    private val lock = budget.lock
+
+    private class Page(val start: Long, val bytes: ByteArray) {
+        val end = start + bytes.size
+    }
+
+    private val pages = linkedMapOf<Long, Page>()
+    private var closed = false
+    val root: BoundedSource = Slice(0, source.size, 0)
+
+    private inner class Slice(
+        private val base: Long,
+        override val size: Long,
+        private val depth: Int,
+    ) : BoundedSource {
+        override fun slice(offset: Long, length: Long): BoundedSource {
+            check(!closed)
+            checkRange(size, offset, length)
+            if (depth >= budget.maxDepth) throw BudgetExceeded(Limit.DEPTH)
+            return Slice(base + offset, length, depth + 1)
+        }
+
+        /** Align to the archive for reuse across slices, but never fetch outside the slice. */
+        private suspend fun page(position: Long, needed: Int, later: Int): Page {
+            val key = position - position % pageSize
+            val cached = pages[key]
+            if (cached != null && cached.start <= position && position + needed <= cached.end) {
+                pages.remove(key)
+                pages[key] = cached
+                return cached
+            }
+
+            val start = maxOf(base, key)
+            val length = minOf(base + size - start, pageSize - (start - key)).toInt()
+            // Leave enough input for the remainder of this window before prefetching.
+            val prefetch = length.toLong() + later <= budget.inputLeft
+            val fetchStart = if (prefetch) start else position
+            val count = if (prefetch) length else needed
+            budget.reserveInput(count.toLong())
+            val data = source.readAt(fetchStart, count)
+            currentCoroutineContext().ensureActive()
+            check(data.size == count) { "Short archive read" }
+            pages.remove(key)
+            if (pages.size == maxPages) pages.remove(pages.keys.first())
+            return Page(fetchStart, data).also { pages[key] = it }
+        }
+
+        override suspend fun window(offset: Long, count: Int): BinaryReader = lock.withLock {
+            check(!closed)
+            checkRange(size, offset, count.toLong())
+            if (count > budget.maxWindowBytes) throw BudgetExceeded(Limit.WINDOW)
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            if (count == 0) return BinaryReader(byteArrayOf())
+            var copied = 0
+            var result: ByteArray? = null
+            while (copied < count) {
+                context.ensureActive()
+                val position = base + offset + copied
+                val n = minOf(count - copied, pageSize - (position % pageSize).toInt())
+                val page = page(position, n, count - copied - n)
+                val index = (position - page.start).toInt()
+                if (n == count) return BinaryReader(page.bytes, index, count)
+                if (result == null) result = ByteArray(count)
+                page.bytes.copyInto(result, copied, index, index + n)
+                copied += n
+            }
+            BinaryReader(checkNotNull(result))
+        }
+
+        /** Reserve the compressed range up front. A failed or cancelled decode still costs input. */
+        override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
+            val context = currentCoroutineContext()
+            lock.withLock {
+                check(!closed)
+                checkRange(size, offset, count)
+                context.ensureActive()
+                budget.reserveInput(count)
+            }
+            source.inflateTo(base + offset, count) { chunk ->
+                context.ensureActive()
+                lock.withLock { budget.chargeOutput(chunk.size) }
+                emit(chunk)
+            }
+        }
+    }
+
+    override fun close() {
+        closed = true
+        pages.clear()
+    }
+}

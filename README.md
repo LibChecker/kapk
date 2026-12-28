@@ -1,8 +1,9 @@
 # kapk
 
 kapk is a read-only APK parser in development for Kotlin Multiplatform.
-The first prototype reads byte ranges from files and browser blobs and
-decompresses raw DEFLATE streams with an output limit. APK parsing and
+The prototype reads bounded, paged windows from files and browser blobs,
+decodes little-endian fields, and streams raw DEFLATE output. Nested
+ranges share input and output limits. APK parsing and
 a public API are still in development. No artifact has been published.
 
 The first planned consumer is [LibChecker](https://github.com/LibChecker/LibChecker).
