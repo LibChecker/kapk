@@ -18,8 +18,8 @@ data class ApkOverview(
 }
 
 private val overviewPrefixes = listOf(
-    "AndroidManifest.xml", "resources.arsc", "classes", "lib/", "META-INF/",
-).map { it.encodeToByteArray() }
+    "AndroidManifest.xml".encodeToByteArray(), "resources.arsc".encodeToByteArray(),
+) + rootDexPrefixes + libraryPrefixes + signaturePrefixes
 
 private suspend fun List<ApkEntry>.unique(name: String): ApkEntry? {
     val context = currentCoroutineContext()

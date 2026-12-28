@@ -86,7 +86,7 @@ internal class ZipArchive private constructor(
     }
 
     /** Scan without retaining unrelated entries. A failed scan never publishes a partial index. */
-    suspend fun select(include: (ApkEntry) -> Boolean): List<ApkEntry> {
+    suspend fun select(prefixes: List<ByteArray>? = null, include: (ApkEntry) -> Boolean): List<ApkEntry> {
         val cached = lock.withLock { complete }
         val context = currentCoroutineContext()
         val selected = mutableListOf<ApkEntry>()
@@ -94,7 +94,7 @@ internal class ZipArchive private constructor(
             context.ensureActive()
             if (include(it)) selected.add(it)
         }
-        if (cached == null) directory.scan(source, owner, maxNameBytes, visit = visit)
+        if (cached == null) directory.scan(source, owner, maxNameBytes, prefixes = prefixes, visit = visit)
         else cached.entries.forEach(visit)
         context.ensureActive()
         return selected

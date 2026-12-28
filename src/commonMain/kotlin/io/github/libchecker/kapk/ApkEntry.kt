@@ -29,10 +29,11 @@ class ApkEntry internal constructor(
 
 internal suspend fun ApkArchive.matchingEntries(
     candidates: List<ApkEntry>? = null,
+    prefixes: List<ByteArray>? = null,
     test: (ApkEntry) -> Boolean,
 ): List<ApkEntry> {
     checkOpen()
-    if (candidates == null && options.selective) return zip.select(test)
+    if (candidates == null && options.selective) return zip.select(prefixes, test)
     val context = currentCoroutineContext()
     return (candidates ?: zip.index().entries).filter { entry ->
         context.ensureActive()

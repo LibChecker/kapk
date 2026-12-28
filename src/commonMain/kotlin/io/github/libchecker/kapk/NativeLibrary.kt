@@ -14,6 +14,8 @@ data class NativeLibrary(
     val zipAligned16KiB: Boolean? get() = if (compressionMethod == 0) dataOffset % 16384 == 0L else null
 }
 
+internal val libraryPrefixes = listOf("lib/".encodeToByteArray())
+
 internal fun ApkEntry.libraryPath(): String? {
     val path = name ?: return null
     if (!path.startsWith("lib/") || !path.endsWith(".so")) return null
@@ -28,7 +30,7 @@ suspend fun ApkArchive.nativeLibraries(): ParseResult<List<NativeLibrary>> = nat
 
 internal suspend fun ApkArchive.nativeLibraries(candidates: List<ApkEntry>?): ParseResult<List<NativeLibrary>> = parse { issues ->
     val libraries = mutableListOf<NativeLibrary>()
-    val entries = matchingEntries(candidates) { it.libraryPath() != null }
+    val entries = matchingEntries(candidates, libraryPrefixes) { it.libraryPath() != null }
     val headers = zip.headers(entries, options.maxBufferBytes)
     for ((index, entry) in entries.withIndex()) {
         val path = requireNotNull(entry.name)

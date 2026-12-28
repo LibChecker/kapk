@@ -18,6 +18,8 @@ data class SigningInfo(
     val verification get() = VerificationStatus.NOT_VERIFIED
 }
 
+internal val signaturePrefixes = listOf("META-INF/".encodeToByteArray())
+
 private val schemeIds = mapOf(
     0x7109871a to SignatureScheme.V2,
     0xf05368c0.toInt() to SignatureScheme.V3,
@@ -35,7 +37,7 @@ internal suspend fun ApkArchive.signingInfo(candidates: List<ApkEntry>?): ParseR
     val schemes = mutableSetOf<SignatureScheme>()
     val ids = mutableListOf<Int>()
     var blockOffset: Long? = null
-    val signatures = matchingEntries(candidates) { entry ->
+    val signatures = matchingEntries(candidates, signaturePrefixes) { entry ->
         val path = entry.name
         path != null && path.startsWith("META-INF/") && path.indexOf('/', 9) < 0 &&
             (path.endsWith(".RSA", true) || path.endsWith(".DSA", true) || path.endsWith(".EC", true))

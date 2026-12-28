@@ -60,7 +60,11 @@ object Dex {
         parse { DexReader(bytes.binaryInput(), bytes.size.toLong()).index(headerOffset, query) }
 }
 
+internal val rootDexPrefixes = listOf("classes".encodeToByteArray())
 internal val dexPath = Regex("classes(?:[2-9]|[1-9][0-9]+)?\\.dex")
+
+// An existing index has decoded names already. Avoid a regex match on every unrelated entry.
+internal fun String.isRootDex(): Boolean = startsWith("classes") && dexPath.matches(this)
 
 /** Header-only scan in central directory order. DEX 041 can contain multiple logical dex files. */
 @Throws(Exception::class)
@@ -68,7 +72,7 @@ suspend fun ApkArchive.dexFiles(): ParseResult<List<DexFile>> = dexFiles(null)
 
 internal suspend fun ApkArchive.dexFiles(candidates: List<ApkEntry>?): ParseResult<List<DexFile>> = parse { issues ->
     val files = mutableListOf<DexFile>()
-    val entries = matchingEntries(candidates) { it.name?.matches(dexPath) == true }
+    val entries = matchingEntries(candidates, rootDexPrefixes) { it.name?.isRootDex() == true }
     val headers = zip.headers(entries, options.maxBufferBytes, probePayload = true)
     for ((index, entry) in entries.withIndex()) {
         currentCoroutineContext().ensureActive()

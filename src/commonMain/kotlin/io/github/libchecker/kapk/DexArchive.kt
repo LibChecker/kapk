@@ -26,10 +26,11 @@ private val nestedDexPath = Regex("classes[0-9]*\\.dex")
 
 internal suspend fun ApkArchive.dexEntries(scope: DexEntryScope): List<ApkEntry> {
     val names = mutableSetOf<String>()
-    return matchingEntries { entry ->
+    val prefixes = if (scope == DexEntryScope.ROOT) rootDexPrefixes else null
+    return matchingEntries(prefixes = prefixes) { entry ->
         val name = entry.name ?: return@matchingEntries false
         val selected = when (scope) {
-            DexEntryScope.ROOT -> dexPath.matches(name)
+            DexEntryScope.ROOT -> name.isRootDex()
             DexEntryScope.INCLUDING_NESTED -> nestedDexPath.matches(name.substringAfterLast('/'))
         }
         // Check before reporting an early hit, even if the duplicate occurs much later.
