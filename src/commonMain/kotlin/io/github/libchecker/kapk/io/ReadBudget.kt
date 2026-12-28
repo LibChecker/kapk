@@ -2,7 +2,7 @@ package io.github.libchecker.kapk.io
 
 import kotlinx.coroutines.sync.Mutex
 
-internal enum class Limit { INPUT, OUTPUT, WINDOW, DEPTH, ENTRIES, NAMES }
+internal enum class Limit { INPUT, OUTPUT, WINDOW, DEPTH, ENTRIES, NAMES, STRINGS, NODES }
 
 internal class BudgetExceeded(val limit: Limit) : Exception("Read limit exceeded: $limit")
 

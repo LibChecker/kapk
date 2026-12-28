@@ -4,7 +4,8 @@ kapk is a read-only APK parser in development for Kotlin Multiplatform.
 The prototype scans ZIP32 and ZIP64 directories in files and browser blobs.
 It can retain a reusable index, read stored and deflated entries, and
 verify their size and CRC. Nested ranges share input and output limits.
-Android metadata parsing and a public API are still in development.
+The binary XML reader emits namespace, element, and text events.
+Manifest queries and resource resolution are still in development.
 No artifact has been published.
 
 The first planned consumer is [LibChecker](https://github.com/LibChecker/LibChecker).
@@ -27,6 +28,18 @@ ANDROID_SERIAL="<serial>" ./gradlew connectedAndroidDeviceTest
 Replace `<serial>` with the device serial. The two browser tasks run the
 same fixtures in headless Chrome. See [AGENTS.md](AGENTS.md) for the
 source set layout and verification requirements.
+
+## Read compiled XML
+
+Pass the bytes of a compiled XML entry to `BinaryXml.visit` from a coroutine.
+Attributes keep their original namespace, resource ID, raw text, and typed
+value. Supply an `include` predicate to skip values you do not need.
+
+```kotlin
+BinaryXml.visit(xmlBytes) { event ->
+    if (event is XmlEvent.Start) println(event.name.local)
+}
+```
 
 ## First release
 

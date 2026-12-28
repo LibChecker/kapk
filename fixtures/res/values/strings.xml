@@ -1,0 +1,7 @@
+<resources>
+    <string name="name">kapk</string>
+    <string name="alias">@string/name</string>
+    <string name="title">Title</string>
+    <string name="accent">café ☕</string>
+    <integer name="answer">42</integer>
+</resources>

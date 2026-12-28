@@ -1,0 +1,158 @@
+package io.github.libchecker.kapk
+
+import io.github.libchecker.kapk.binary.Chunk
+import io.github.libchecker.kapk.binary.StringPool
+import io.github.libchecker.kapk.binary.binaryInput
+import io.github.libchecker.kapk.binary.checkedInt
+import io.github.libchecker.kapk.io.BinaryReader
+import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.Limit
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
+
+data class XmlName(val namespace: String?, val local: String)
+
+data class XmlAttribute(
+    val name: XmlName,
+    val resourceId: Int?,
+    val raw: String?,
+    val value: AndroidValue,
+)
+
+sealed interface XmlEvent {
+    val line: Long
+    val depth: Int
+
+    data class Namespace(
+        val prefix: String?,
+        val uri: String,
+        val opening: Boolean,
+        override val depth: Int,
+        override val line: Long,
+    ) : XmlEvent
+
+    data class Start(
+        val name: XmlName,
+        val attributes: List<XmlAttribute>,
+        override val depth: Int,
+        override val line: Long,
+    ) : XmlEvent
+
+    data class End(val name: XmlName, override val depth: Int, override val line: Long) : XmlEvent
+    data class Text(
+        val text: String,
+        val value: AndroidValue,
+        override val depth: Int,
+        override val line: Long,
+    ) : XmlEvent
+}
+
+/** Reads compiled Android XML. The root element has depth zero. */
+object BinaryXml {
+    suspend fun visit(
+        bytes: ByteArray,
+        include: (depth: Int, element: XmlName, attribute: XmlName) -> Boolean = { _, _, _ -> true },
+        onEvent: (XmlEvent) -> Unit,
+    ) {
+        if (bytes.size > 16 * 1024 * 1024) throw BudgetExceeded(Limit.WINDOW)
+        val input = bytes.binaryInput()
+        val root = Chunk.read(input, 0, bytes.size.toLong())
+        require(root.type == 3 && root.size == bytes.size.toLong()) { "Invalid binary XML header" }
+        val stack = mutableListOf<XmlName>()
+        val namespaces = mutableListOf<XmlEvent.Namespace>()
+        val context = currentCoroutineContext()
+        var pool: StringPool? = null
+        var resourceMap: BinaryReader? = null
+        var seenRoot = false
+        var cursor = root.body
+        var nodes = 0
+        while (cursor < root.end) {
+            context.ensureActive()
+            val chunk = Chunk.read(input, cursor, root.end)
+            cursor = chunk.end
+            if (++nodes > 262144) throw BudgetExceeded(Limit.NODES)
+            when (chunk.type) {
+                1 -> {
+                    require(pool == null && !seenRoot)
+                    pool = StringPool.read(chunk)
+                }
+                0x180 -> {
+                    require(!seenRoot && resourceMap == null)
+                    val length = (chunk.end - chunk.body).checkedInt()
+                    require(length % 4 == 0 && length / 4 <= requireNotNull(pool).count)
+                    resourceMap = input.read(chunk.body, length)
+                }
+                in 0x100..0x104 -> {
+                    val strings = requireNotNull(pool)
+                    require(chunk.headerSize >= 16)
+                    val line = chunk.read(8, 4).readU32Le()
+                    val body = input.read(chunk.body, (chunk.end - chunk.body).checkedInt())
+                    val depth = stack.size
+                    when (chunk.type) {
+                        0x100, 0x101 -> {
+                            val prefix = strings.optional(body.readU32Le())
+                            val uri = strings.get(body.readU32Le())
+                            val event = XmlEvent.Namespace(prefix, uri, chunk.type == 0x100, depth, line)
+                            if (event.opening) {
+                                if (namespaces.size >= 1024) throw BudgetExceeded(Limit.DEPTH)
+                                namespaces.add(event)
+                            } else {
+                                val start = requireNotNull(namespaces.removeLastOrNull())
+                                require(start.depth == depth && start.prefix == prefix && start.uri == uri)
+                            }
+                            onEvent(event)
+                        }
+                        0x102 -> {
+                            if (depth >= 256) throw BudgetExceeded(Limit.DEPTH)
+                            require(depth > 0 || !seenRoot) { "Multiple XML roots" }
+                            seenRoot = true
+                            val name = body.name(strings)
+                            val start = body.readU16Le()
+                            val stride = body.readU16Le()
+                            val count = body.readU16Le()
+                            require(start in 20..body.size && stride >= 20 && count <= (body.size - start) / stride)
+                            val attrs = mutableListOf<XmlAttribute>()
+                            body.seek(start)
+                            repeat(count) { i ->
+                                if (i % 128 == 0) context.ensureActive()
+                                val field = body.readWindow(stride)
+                                val ns = strings.optional(field.readU32Le())
+                                val key = field.readU32Le()
+                                val attr = XmlName(ns, strings.get(key))
+                                if (include(depth, name, attr)) {
+                                    val raw = strings.optional(field.readU32Le())
+                                    val value = field.typedValue(strings)
+                                    val id = resourceMap?.takeIf { key < it.size / 4 }?.run {
+                                        seek(key.toInt() * 4)
+                                        readU32Le().toInt()
+                                    }
+                                    attrs.add(XmlAttribute(attr, id, raw, value))
+                                }
+                            }
+                            stack.add(name)
+                            onEvent(XmlEvent.Start(name, attrs, depth, line))
+                        }
+                        0x103 -> {
+                            val name = body.name(strings)
+                            require(stack.removeLastOrNull() == name) { "Unbalanced element" }
+                            onEvent(XmlEvent.End(name, stack.size, line))
+                        }
+                        0x104 -> {
+                            require(depth > 0)
+                            val text = strings.get(body.readU32Le())
+                            onEvent(XmlEvent.Text(text, body.typedValue(strings), depth, line))
+                        }
+                    }
+                }
+                else -> throw UnsupportedOperationException("Unknown XML chunk ${chunk.type}")
+            }
+        }
+        context.ensureActive()
+        require(seenRoot && stack.isEmpty() && namespaces.isEmpty()) { "Incomplete binary XML" }
+    }
+
+    private suspend fun BinaryReader.name(pool: StringPool) =
+        XmlName(pool.optional(readU32Le()), pool.get(readU32Le()))
+}

@@ -1,0 +1,20 @@
+package io.github.libchecker.kapk
+
+import io.github.libchecker.kapk.binary.StringPool
+import io.github.libchecker.kapk.io.BinaryReader
+
+/** Android Res_value. The original type and 32 data bits survive unknown value types. */
+data class AndroidValue(val type: Int, val data: Int, val text: String? = null) {
+    val reference: Int? get() = data.takeIf { type == 1 }
+    val integer: Int? get() = data.takeIf { type == 16 || type == 17 }
+    val boolean: Boolean? get() = if (type == 18) data != 0 else null
+}
+
+internal suspend fun BinaryReader.typedValue(pool: StringPool?): AndroidValue {
+    val size = readU16Le()
+    require(size >= 8 && size - 2 <= remaining)
+    skip(1)
+    val type = readU8()
+    val data = readU32Le()
+    return AndroidValue(type, data.toInt(), if (type == 3) requireNotNull(pool).get(data) else null)
+}

@@ -1,0 +1,24 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.kapk.fixture" android:versionCode="42"
+    android:versionCodeMajor="2" android:versionName="1.2">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" android:maxSdkVersion="32" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <application android:label="@string/alias" android:icon="@xml/icon" android:debuggable="false"
+        android:allowBackup="false" android:extractNativeLibs="false">
+        <meta-data android:name="fixture.key" android:value="17" />
+        <activity android:name=".Main" android:exported="true">
+            <intent-filter android:priority="7">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="https" android:host="kapk.example" />
+            </intent-filter>
+            <meta-data android:name="owner" android:value="main" />
+        </activity>
+        <activity-alias android:name=".Alias" android:targetActivity=".Main" android:exported="false" />
+        <service android:name="Sync" android:process=":worker" android:enabled="false" />
+        <receiver android:name="dev.kapk.Receiver" android:exported="false" />
+        <provider android:name=".Data" android:authorities="dev.kapk.fixture.data" />
+    </application>
+</manifest>

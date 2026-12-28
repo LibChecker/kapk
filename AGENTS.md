@@ -123,3 +123,10 @@ targets.
 - The local header determines the data offset. `storedSource` grants
   bounded random access without a CRC guarantee. Only a successful full
   `readTo` or `readBytes` checks the entry size and CRC.
+
+## Android binary fixtures
+
+Run `./fixtures/generate.sh` after editing the fixture resources or manifest.
+It links the base and split APKs with AAPT2 and generates `Fixtures.kt` for
+all test targets. Check the reference dumps under `build/fixtures` and review
+any offsets used by malformed-input tests before accepting changes.
