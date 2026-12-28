@@ -119,7 +119,7 @@ internal class ZipArchive private constructor(
         if (entry.flags and 8 == 0) {
             require(crc == entry.crc32)
             if (plain == MAX32 || compressed == MAX32) {
-                val extra = ExtraFields(source.field(start + nameLength, extraLength))
+                val extra = ExtraFields.read(source.field(start + nameLength, extraLength))
                 require(extra.expand(plain) == entry.size && extra.expand(compressed) == entry.compressedSize)
             } else {
                 require(plain == entry.size && compressed == entry.compressedSize)

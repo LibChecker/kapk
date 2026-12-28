@@ -9,32 +9,47 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 private fun ByteArray.utf8(): String? = try {
-    decodeToString(throwOnInvalidSequence = true)
+    // ASCII is already valid UTF-8. Avoid a strict decoder per ordinary ZIP path.
+    decodeToString(throwOnInvalidSequence = any { it < 0 })
 } catch (_: CharacterCodingException) {
     null
 }
 
-internal class ExtraFields(reader: BinaryReader) {
-    var zip64: BinaryReader? = null
-        private set
-    private var unicode: BinaryReader? = null
+internal class ExtraFields private constructor(
+    val zip64: BinaryReader?,
+    private val unicode: BinaryReader?,
+) {
+    companion object {
+        // Only records that carry data we need get a separate cursor and object.
+        private val empty = ExtraFields(null, null)
 
-    init {
-        while (reader.remaining != 0) {
-            val tag = reader.readU16Le()
-            val data = reader.readWindow(reader.readU16Le())
-            when (tag) {
-                1 -> {
-                    require(zip64 == null) { "Duplicate ZIP64 extra field" }
-                    zip64 = data
-                }
-                0x7075 -> {
-                    require(unicode == null) { "Duplicate Unicode path" }
-                    unicode = data
+        fun read(reader: BinaryReader, length: Int = reader.remaining): ExtraFields {
+            require(length in 0..reader.remaining)
+            val end = reader.position + length
+            var zip64: BinaryReader? = null
+            var unicode: BinaryReader? = null
+            while (reader.position < end) {
+                require(end - reader.position >= 4) { "Truncated ZIP extra field" }
+                val tag = reader.readU16Le()
+                val size = reader.readU16Le()
+                require(size <= end - reader.position) { "ZIP extra field exceeds record" }
+                when (tag) {
+                    1 -> {
+                        require(zip64 == null) { "Duplicate ZIP64 extra field" }
+                        zip64 = reader.readWindow(size)
+                    }
+                    0x7075 -> {
+                        require(unicode == null) { "Duplicate Unicode path" }
+                        unicode = reader.readWindow(size)
+                    }
+                    else -> reader.skip(size)
                 }
             }
+            return if (zip64 == null && unicode == null) empty else ExtraFields(zip64, unicode)
         }
     }
+
+    fun mayRename(flags: Int) = flags and 0x800 == 0 && unicode != null
 
     fun expand(value: Long): Long =
         if (value != MAX32) value else requireNotNull(zip64) { "Missing ZIP64 field" }.readOffsetLe()
@@ -101,8 +116,9 @@ internal suspend fun ZipDirectory.scan(
         }
         val fields = if (header.remaining >= nameLength + extraLength) header
         else directory.field(cursor, nameLength + extraLength)
-        val raw = fields.readBytes(nameLength)
-        val extra = ExtraFields(fields.readWindow(extraLength))
+        val nameStart = fields.position
+        fields.skip(nameLength)
+        val extra = ExtraFields.read(fields, extraLength)
         // Only sentinel fields consume a value, in this order, within the ZIP64 field.
         val uncompressedSize = extra.expand(plain)
         val compressedSize = extra.expand(compressed)
@@ -110,6 +126,16 @@ internal suspend fun ZipDirectory.scan(
         val diskNumber = if (disk == 0xffff) requireNotNull(extra.zip64).readU32Le() else disk.toLong()
         require(diskNumber == 0L) { "Split ZIP disks are unsupported" }
         require(localOffset <= offset - 30 && compressedSize <= offset - localOffset - 30)
+        // Validate framing and ZIP64 even on a miss. Only a Unicode path can
+        // turn different raw bytes into a match or increase the name charge.
+        fields.seek(nameStart)
+        if (wanted != null && !extra.mayRename(flags) &&
+            (nameLength != wanted.size || !fields.startsWith(wanted))
+        ) {
+            cursor += length
+            return@repeat
+        }
+        val raw = fields.readBytes(nameLength)
         val name = extra.name(raw, flags)
         if (name != null && name.length > nameLength) {
             namesLeft -= name.length - nameLength

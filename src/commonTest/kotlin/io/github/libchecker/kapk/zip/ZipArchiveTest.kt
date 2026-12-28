@@ -220,6 +220,59 @@ class ZipArchiveTest {
     }
 
     @Test
+    fun asciiAndStrictUtf8NamesRemainDistinct() = runTest {
+        val names = listOf("assets/plain", "assets/λ", "assets/字", "assets/📦", "assets/�")
+        val invalid = "assets/".encodeToByteArray() + byteArrayOf(0xc0.toByte(), 0xaf.toByte())
+        val members = names.map { Member(it.encodeToByteArray()) } + Member(invalid)
+        withZip(ZipFixture(*members.toTypedArray()).bytes) { zip ->
+            for ((ordinal, name) in names.withIndex()) assertEquals(ordinal, zip.find(name)?.ordinal)
+            val index = zip.index()
+            assertEquals(names + listOf(null), index.entries.map { it.name })
+            assertContentEquals(invalid, index.entries.last().rawName())
+        }
+    }
+
+    @Test
+    fun selectiveMissWithExtrasStillChecksNamesZip64AndRecordBounds() = runTest {
+        val timestamp = u16(0x5455) + u16(5) + ByteArray(5)
+        val ntfs = u16(0xa) + u16(4) + ByteArray(4)
+        val wanted = "AndroidManifest.xml"
+        val f = ZipFixture(
+            Member(dex, wide = true, extra = timestamp),
+            Member("other".encodeToByteArray(), extra = timestamp + ntfs),
+            Member(manifest, extra = ntfs),
+            zip64 = true,
+        )
+        withZip(f.bytes) { zip ->
+            val hit = zip.find(wanted)!!
+            assertEquals(2, hit.ordinal)
+            assertEquals("hello", zip.text(hit))
+            assertNull(zip.find("absent"))
+            assertEquals(zip.index().find(wanted)?.ordinal, hit.ordinal)
+        }
+        val zip64 = u16(1) + u16(0)
+        for (extra in listOf(timestamp + byteArrayOf(1), ntfs.patch(2, 5, 2), zip64 + zip64)) {
+            withZip(ZipFixture(Member(dex, extra = extra), Member(manifest)).bytes) { zip ->
+                assertFailsWith<IllegalArgumentException> { zip.find(wanted) }
+                assertFailsWith<IllegalArgumentException> { zip.index() }
+            }
+        }
+        val alias = u16(0x7075) + u16(5 + manifest.size) + byteArrayOf(1) + u32(0x3610a686) + manifest
+        val raw = "hello".encodeToByteArray()
+        val duplicate = ZipFixture(Member(raw, extra = ntfs + alias), Member(manifest, extra = timestamp))
+        withZip(duplicate.bytes) { zip ->
+            assertFailsWith<AmbiguousEntry> { zip.find(wanted) }
+            assertFailsWith<AmbiguousEntry> { zip.index().find(wanted) }
+        }
+        withFixture(duplicate.bytes) { source ->
+            ReadSession(source, ReadBudget(10000, 0)).use {
+                val zip = ZipArchive.open(it.root, maxNameBytes = 24)
+                assertFailsWith<BudgetExceeded> { zip.find("absent") }
+            }
+        }
+    }
+
+    @Test
     fun checksStoredDescriptorAndLimitsMaterialization() = runTest {
         val f = ZipFixture(Member(dex, flags = 8))
         withZip(f.bytes) { zip ->
