@@ -4,9 +4,11 @@ import io.github.libchecker.kapk.ApkEntry
 import io.github.libchecker.kapk.ApkException
 import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.ParseIssue
+import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BoundedSource
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
+import io.github.libchecker.kapk.io.ReadRange
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -107,12 +109,54 @@ internal class ZipArchive private constructor(
         }
     }
 
-    suspend fun dataOffset(entry: ApkEntry): Long {
+    fun headers(entries: List<ApkEntry>, limit: Int, probePayload: Boolean = false): LocalHeaders? =
+        if (source.supportsRanges && entries.size > 1 && limit > 0) {
+            LocalHeaders(entries, minOf(limit, 256 * 1024), probePayload)
+        } else null
+
+    /** Scoped to a single ordered list. The next read replaces the previous batch. */
+    inner class LocalHeaders(
+        private val entries: List<ApkEntry>,
+        private val limit: Int,
+        private val probePayload: Boolean,
+    ) {
+        private var end = 0
+        private var data: BinaryReader? = null
+
+        suspend fun next(index: Int): BinaryReader? {
+            if (index >= end) {
+                data = null
+                val ranges = mutableListOf<ReadRange>()
+                var remaining = limit
+                var headroom = 0L
+                end = index
+                while (end < entries.size && ranges.size < 64) {
+                    val item = entries[end]
+                    val length = 30 + item.rawLength
+                    if (length > remaining || length > source.maxWindowBytes ||
+                        item.localHeaderOffset > directory.offset - length) break
+                    // Tight budgets must be spent in directory order, including payloads and descriptors.
+                    val payload = if (probePayload) item.compressedSize else 0L
+                    val allowance = 3L * source.maxWindowBytes
+                    if (payload > Long.MAX_VALUE - headroom - allowance) break
+                    headroom += payload + allowance
+                    ranges.add(ReadRange(item.localHeaderOffset, length))
+                    remaining -= length
+                    end++
+                }
+                if (ranges.size < 2) return null
+                data = source.batch(ranges, headroom)
+            }
+            return data?.readWindow(30 + entries[index].rawLength)
+        }
+    }
+
+    suspend fun dataOffset(entry: ApkEntry, prefetched: BinaryReader? = null): Long {
         require(entry.owner === owner) { "Foreign ZIP entry" }
         val at = entry.localHeaderOffset
         // A header probe should not prefetch an entire 64 KiB page of the payload.
         val local = source.slice(at, minOf(4096L, directory.offset - at))
-        val header = local.field(0, 30)
+        val header = prefetched ?: local.field(0, 30)
         require(header.readU32Le() == 0x04034b50L) { "Invalid local header" }
         header.skip(2)
         require(header.readU16Le() == entry.flags && header.readU16Le() == entry.method)
@@ -126,7 +170,8 @@ internal class ZipArchive private constructor(
         require(nameLength + extraLength <= directory.offset - start)
         val offset = start + nameLength + extraLength
         require(entry.compressedSize <= directory.offset - offset)
-        val name = if (30 + nameLength <= local.size) local.field(30, nameLength)
+        require(nameLength == entry.rawLength)
+        val name = prefetched ?: if (30 + nameLength <= local.size) local.field(30, nameLength)
         else source.field(start, nameLength)
         require(entry.matches(name.readBytes(nameLength)))
         if (entry.flags and 8 == 0) {
@@ -160,10 +205,10 @@ internal class ZipArchive private constructor(
     }
 
     /** Random access for stored entries. A slice alone does not certify the CRC. */
-    suspend fun storedSource(entry: ApkEntry): BoundedSource {
+    suspend fun storedSource(entry: ApkEntry, header: BinaryReader? = null): BoundedSource {
         require(entry.method == 0 && entry.compressedSize == entry.size)
         if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
-        return source.slice(dataOffset(entry), entry.size)
+        return source.slice(dataOffset(entry, header), entry.size)
     }
 
     suspend fun readBytes(entry: ApkEntry, limit: Int): ByteArray {
@@ -200,7 +245,12 @@ internal class ZipArchive private constructor(
     }
 
     /** Verify size and CRC only after all output has been consumed successfully. */
-    suspend fun readTo(entry: ApkEntry, emit: suspend (ByteArray) -> Unit) {
+    suspend fun readTo(
+        entry: ApkEntry,
+        header: BinaryReader? = null,
+        prefix: Boolean = false,
+        emit: suspend (ByteArray) -> Unit,
+    ) {
         require(entry.owner === owner)
         if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
         if (entry.method != 0 && entry.method != 8) {
@@ -215,13 +265,13 @@ internal class ZipArchive private constructor(
             emit(bytes)
         }
         if (entry.method == 0) {
-            val data = storedSource(entry)
+            val data = storedSource(entry, header)
             while (delivered < entry.size) {
                 val n = minOf(entry.size - delivered, data.maxWindowBytes.toLong()).toInt()
                 consume(data.window(delivered, n).readBytes(n))
             }
         } else {
-            source.inflateTo(dataOffset(entry), entry.compressedSize, ::consume)
+            source.inflateTo(dataOffset(entry, header), entry.compressedSize, prefix, ::consume)
         }
         currentCoroutineContext().ensureActive()
         verify(entry, delivered, crc.value)

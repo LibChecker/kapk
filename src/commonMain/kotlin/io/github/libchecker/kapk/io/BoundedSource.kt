@@ -9,11 +9,13 @@ internal class PageWindow(val offset: Long, val reader: BinaryReader)
 internal interface BoundedSource {
     val maxWindowBytes: Int
     val size: Long
+    val supportsRanges: Boolean
+    suspend fun batch(ranges: List<ReadRange>, headroom: Long): BinaryReader?
     fun bytesInPage(offset: Long): Int
     fun slice(offset: Long, length: Long): BoundedSource
     suspend fun pageWindow(offset: Long, count: Int): PageWindow
     suspend fun window(offset: Long, count: Int): BinaryReader
-    suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit)
+    suspend fun inflateTo(offset: Long, count: Long, prefix: Boolean = false, emit: suspend (ByteArray) -> Unit)
     suspend fun inflateInto(
         offset: Long, count: Long, bytes: ByteArray, length: Int, consume: (Int, Int) -> Unit,
     ): Int
@@ -46,6 +48,30 @@ internal class ReadSession(
         private val depth: Int,
     ) : BoundedSource {
         override val maxWindowBytes get() = budget.maxWindowBytes
+
+        override val supportsRanges get() = source is RangeSource
+
+        override suspend fun batch(ranges: List<ReadRange>, headroom: Long): BinaryReader? {
+            val ranged = source as? RangeSource ?: return null
+            val context = currentCoroutineContext()
+            var total = 0
+            val absolute = ranges.map {
+                checkRange(size, it.offset, it.count.toLong())
+                require(it.count <= maxWindowBytes && it.count <= Int.MAX_VALUE - total)
+                total += it.count
+                ReadRange(base + it.offset, it.count)
+            }
+            lock.withLock {
+                check(!closed)
+                context.ensureActive()
+                if (budget.inputLeft - total < headroom) return null
+                budget.reserveInput(total.toLong())
+            }
+            val data = ranged.readRanges(absolute)
+            context.ensureActive()
+            check(data.size == total) { "Short batch read" }
+            return BinaryReader(data)
+        }
 
         override fun bytesInPage(offset: Long): Int {
             checkRange(size, offset, 0)
@@ -140,14 +166,16 @@ internal class ReadSession(
             return target.written
         }
 
-        override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
+        override suspend fun inflateTo(offset: Long, count: Long, prefix: Boolean, emit: suspend (ByteArray) -> Unit) {
             val context = currentCoroutineContext()
             reserve(offset, count)
-            source.inflateTo(base + offset, count) { chunk ->
+            val deliver: suspend (ByteArray) -> Unit = { chunk ->
                 context.ensureActive()
                 lock.withLock { budget.chargeOutput(chunk.size) }
                 emit(chunk)
             }
+            if (prefix && source is RangeSource) source.inflatePrefix(base + offset, count, deliver)
+            else source.inflateTo(base + offset, count, deliver)
         }
     }
 

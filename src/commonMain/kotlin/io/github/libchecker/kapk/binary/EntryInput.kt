@@ -19,13 +19,13 @@ internal suspend fun ApkArchive.binaryInput(entry: ApkEntry): BinaryInput =
 private class PrefixComplete : Exception()
 
 /** A prefix says nothing about the entry's trailing data or CRC. */
-internal suspend fun ApkArchive.prefix(entry: ApkEntry, length: Int): ByteArray {
+internal suspend fun ApkArchive.prefix(entry: ApkEntry, length: Int, header: BinaryReader? = null): ByteArray {
     val size = minOf(entry.size, length.toLong()).toInt()
-    if (entry.method == 0) return zip.storedSource(entry).window(0, size).readBytes(size)
+    if (entry.method == 0) return zip.storedSource(entry, header).window(0, size).readBytes(size)
     val bytes = ByteArray(size)
     var consumed = 0
     try {
-        zip.readTo(entry) {
+        zip.readTo(entry, header, prefix = size < entry.size) {
             val n = minOf(size - consumed, it.size)
             it.copyInto(bytes, consumed, 0, n)
             consumed += n

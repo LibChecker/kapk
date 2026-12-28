@@ -28,10 +28,12 @@ suspend fun ApkArchive.nativeLibraries(): ParseResult<List<NativeLibrary>> = nat
 
 internal suspend fun ApkArchive.nativeLibraries(candidates: List<ApkEntry>?): ParseResult<List<NativeLibrary>> = parse { issues ->
     val libraries = mutableListOf<NativeLibrary>()
-    for (entry in matchingEntries(candidates) { it.libraryPath() != null }) {
+    val entries = matchingEntries(candidates) { it.libraryPath() != null }
+    val headers = zip.headers(entries, options.maxBufferBytes)
+    for ((index, entry) in entries.withIndex()) {
         val path = requireNotNull(entry.name)
         try {
-            val offset = zip.dataOffset(entry)
+            val offset = zip.dataOffset(entry, headers?.next(index))
             libraries.add(
                 NativeLibrary(
                     path, path.substring(4, path.lastIndexOf('/')), path.substringAfterLast('/'),

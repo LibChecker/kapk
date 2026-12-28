@@ -69,11 +69,12 @@ suspend fun ApkArchive.dexFiles(): ParseResult<List<DexFile>> = dexFiles(null)
 internal suspend fun ApkArchive.dexFiles(candidates: List<ApkEntry>?): ParseResult<List<DexFile>> = parse { issues ->
     val files = mutableListOf<DexFile>()
     val entries = matchingEntries(candidates) { it.name?.matches(dexPath) == true }
-    for (entry in entries) {
+    val headers = zip.headers(entries, options.maxBufferBytes, probePayload = true)
+    for ((index, entry) in entries.withIndex()) {
         currentCoroutineContext().ensureActive()
         try {
             val path = requireNotNull(entry.name)
-            val first = DexReader(prefix(entry, 120).binaryInput(), entry.size).header(0)
+            val first = DexReader(prefix(entry, 120, headers?.next(index)).binaryInput(), entry.size).header(0)
             files.add(DexFile(path, first))
             if (first.fileSize == entry.size) continue
             val reader = DexReader(dexInput(entry), entry.size)

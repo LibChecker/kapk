@@ -17,6 +17,7 @@ class ApkEntry internal constructor(
     val localHeaderOffset: Long,
     internal val wideDescriptor: Boolean,
 ) {
+    internal val rawLength get() = originalName.size
     val isStored: Boolean get() = method == 0
     val isDeflated: Boolean get() = method == 8
     val isDirectory: Boolean get() = name?.endsWith('/') == true

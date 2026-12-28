@@ -18,6 +18,29 @@ private fun sizeOf(blob: Blob): Double = js("blob.size")
 private fun bytes(blob: Blob): Promise<Int8Array> =
     js("blob.arrayBuffer().then(buffer => new Int8Array(buffer))")
 
+private fun parts(): JsAny = js("[]")
+private fun append(list: JsAny, part: Blob): Unit = js("list.push(part)")
+private fun combined(list: JsAny): Blob = js("new Blob(list)")
+
+// Start with a small compressed range for header probes. Continue on demand if
+// the first range does not produce the requested prefix.
+private fun prefixStream(blob: Blob): JsAny = js("""(() => {
+    let at = 0;
+    let cancelled = false;
+    return new ReadableStream({
+        pull(controller) {
+            if (at === blob.size) { controller.close(); return; }
+            const end = Math.min(at + (at === 0 ? 2048 : 32768), blob.size);
+            const part = blob.slice(at, end);
+            at = end;
+            return part.arrayBuffer().then(data => {
+                if (!cancelled) controller.enqueue(new Uint8Array(data));
+            });
+        },
+        cancel() { cancelled = true; }
+    }, { highWaterMark: 0 });
+})()""")
+
 private fun stream(blob: Blob): JsAny = js("blob.stream()")
 
 private fun arrayStream(count: Int, read: (Int, Int) -> Int8Array): JsAny = js("""(() => {
@@ -44,7 +67,10 @@ private fun next(reader: JsAny): Promise<Int8Array?> =
 
 private fun cancel(reader: JsAny): Unit = js("reader.cancel().catch(() => {})")
 
-internal class BlobArchiveSource(private val blob: Blob) : ArchiveSource {
+/** Takes ownership of a fresh, complete ArrayBuffer. */
+internal expect fun Int8Array.asBlock(): ByteArray
+
+internal class BlobArchiveSource(private val blob: Blob) : RangeSource {
     private var closed = false
     override val size = sizeOf(blob).also {
         require(it in 0.0..9007199254740991.0 && it % 1.0 == 0.0)
@@ -57,14 +83,26 @@ internal class BlobArchiveSource(private val blob: Blob) : ArchiveSource {
         return slice(blob, offset.toDouble(), (offset + count).toDouble())
     }
 
+    override suspend fun readRanges(ranges: List<ReadRange>): ByteArray {
+        check(!closed)
+        val list = parts()
+        for (r in ranges) append(list, range(r.offset, r.count.toLong()))
+        val data = bytes(combined(list)).await()
+        return data.asBlock()
+    }
+
     override suspend fun readAt(offset: Long, count: Int): ByteArray {
         val data = bytes(range(offset, count.toLong())).await()
         check(data.length == count)
-        return ByteArray(count) { data[it] }
+        return data.asBlock()
     }
 
     override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
         inflateStream(stream(range(offset, count)), emit)
+    }
+
+    override suspend fun inflatePrefix(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
+        inflateStream(prefixStream(range(offset, count)), emit)
     }
 
     override fun close() {

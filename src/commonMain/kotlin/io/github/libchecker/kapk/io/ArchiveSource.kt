@@ -23,3 +23,12 @@ internal expect suspend fun inflateBytes(
     count: Int,
     emit: suspend (ByteArray) -> Unit,
 )
+
+internal data class ReadRange(val offset: Long, val count: Int)
+
+/** An immutable source that can concatenate noncontiguous reads in order. */
+internal interface RangeSource : ArchiveSource {
+    suspend fun readRanges(ranges: List<ReadRange>): ByteArray
+    suspend fun inflatePrefix(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) =
+        inflateTo(offset, count, emit)
+}
