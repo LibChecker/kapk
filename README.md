@@ -267,6 +267,46 @@ absent. A static invocation does not prove a branch ran at runtime.
 The reader follows the Android [DEX format](https://source.android.com/docs/core/runtime/dex-format)
 and [Dalvik instruction formats](https://source.android.com/docs/core/runtime/dalvik-bytecode).
 
+### Batch DEX queries
+
+Use `scanDex` on an open APK or an `ApkSet` when the same files supply
+class evidence, annotation values, and build markers. Each group is
+independent. Within a group the filters are alternatives. Within one
+filter a single class must satisfy every nonempty category. A string and
+a call may occur in different methods of that class.
+
+```kotlin
+val target = DexMethodPattern("Lsample/Api;", "load", listOf("Ljava/lang/String;"))
+val query = DexScanQuery(
+    groups = mapOf(
+        "loader" to listOf(
+            DexClassFilter(ownerPrefix = "Lsample/", strings = setOf("asset"), methods = setOf(target))
+        )
+    ),
+    stringPrefixes = setOf("~~R8"),
+    annotations = DexAnnotationQuery(types = setOf("Lkotlin/Metadata;"), elements = setOf("mv"))
+)
+val evidence = apk.scanDex(query)
+```
+
+Check `evidence` for partial reads before interpreting an unmatched group.
+Each file result includes its split, path, logical header offset and matching
+class. Method and operand IDs are local to that logical DEX. A null
+parameter list matches all overloads. An empty list requires no parameters.
+
+- `visitDexFiles` lends one view at a time and closes it after the callback.
+  The default scope covers root multidex names. Use
+  `DexEntryScope.INCLUDING_NESTED` for embedded `classes*.dex` entries.
+- `visitDexClasses` reads class descriptors without retaining the whole DEX.
+  Deflated entries use a bounded offset table and emit in descriptor byte
+  order with original class ordinals. Use `visitDexFiles` for random-access
+  layouts such as compressed multi-header DEX 041 containers.
+- `DexView.scan` can reuse an optional reverse index. Call
+  `prepareCallerIndex(maxBytes)` on that view before repeated reference
+  queries. The cap covers primitive array storage. Only complete indexes
+  are retained. Use `dropCallerIndex()` or close the view to release it.
+  Single searches, especially early hits, can be cheaper without an index.
+
 ## How a query works
 
 To read a package name in a browser, kapk reads the end of the selected

@@ -1,6 +1,7 @@
 package io.github.libchecker.kapk
 
 import io.github.libchecker.kapk.binary.binaryInput
+import io.github.libchecker.kapk.binary.dexInput
 import io.github.libchecker.kapk.binary.prefix
 import io.github.libchecker.kapk.dex.DexReader
 import io.github.libchecker.kapk.io.BudgetExceeded
@@ -59,7 +60,7 @@ object Dex {
         parse { DexReader(bytes.binaryInput(), bytes.size.toLong()).index(headerOffset, query) }
 }
 
-private val dexPath = Regex("classes(?:[2-9]|[1-9][0-9]+)?\\.dex")
+internal val dexPath = Regex("classes(?:[2-9]|[1-9][0-9]+)?\\.dex")
 
 /** Header-only scan in central directory order. DEX 041 can contain multiple logical dex files. */
 @Throws(Exception::class)
@@ -73,7 +74,7 @@ suspend fun ApkArchive.dexFiles(): ParseResult<List<DexFile>> = parse { issues -
             val first = DexReader(prefix(entry, 120).binaryInput(), entry.size).header(0)
             files.add(DexFile(path, first))
             if (first.fileSize == entry.size) continue
-            val reader = DexReader(binaryInput(entry), entry.size)
+            val reader = DexReader(dexInput(entry), entry.size)
             var offset = first.fileSize
             while (offset < entry.size) {
                 if (files.size >= options.maxEntries) throw BudgetExceeded(Limit.ENTRIES)
@@ -97,7 +98,7 @@ suspend fun ApkArchive.dexIndex(
     headerOffset: Long = 0,
 ): ParseResult<DexIndex> = parse {
     val entry = entry(path)
-    DexReader(binaryInput(entry), entry.size).index(headerOffset, query)
+    DexReader(dexInput(entry), entry.size).index(headerOffset, query)
 }
 
 @Throws(Exception::class)

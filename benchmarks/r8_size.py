@@ -9,6 +9,7 @@ import zlib
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--dex", action="store_true", help="compare DEX call graphs as well")
+parser.add_argument("--scan", action="store_true", help="measure the combined scan and opt-in index")
 parser.add_argument("--aar", default="build/outputs/aar/kapk.aar")
 args = parser.parse_args()
 
@@ -81,6 +82,42 @@ id_visitor = """
 """
 
 
+scan = """
+    public static io.github.libchecker.kapk.DexScanQuery plan(String owner, String name, String value) {
+        var method = new io.github.libchecker.kapk.DexMethodPattern(owner, name, null, null);
+        var filters = new io.github.libchecker.kapk.DexClassFilter(null, null,
+            java.util.Collections.singleton(value), java.util.Collections.singleton(method));
+        return new io.github.libchecker.kapk.DexScanQuery(
+            java.util.Collections.singletonMap("rule", java.util.Collections.singletonList(filters)),
+            new io.github.libchecker.kapk.DexAnnotationQuery(), java.util.Collections.singleton("~~R8"),
+            java.util.Collections.emptySet(), 16384);
+    }
+    public static Object combined(io.github.libchecker.kapk.ApkArchive apk,
+            io.github.libchecker.kapk.DexScanQuery query, kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexArchiveKt.scanDex(apk, query,
+            io.github.libchecker.kapk.DexEntryScope.ROOT, new io.github.libchecker.kapk.DexLimits(), c);
+    }
+    public static Object reuse(io.github.libchecker.kapk.DexView view,
+            io.github.libchecker.kapk.DexScanQuery query, kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexScanKt.scan(view, query, c);
+    }
+"""
+caller_index = """
+    public static Object index(io.github.libchecker.kapk.DexView view,
+            kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexCallerIndexKt.prepareCallerIndex(view, 4194304L, c);
+    }
+"""
+stream = """
+    public static Object stream(io.github.libchecker.kapk.ApkArchive apk,
+            kotlin.jvm.functions.Function3 visit, kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexClassStreamKt.visitDexClasses(apk,
+            io.github.libchecker.kapk.DexEntryScope.ROOT, new io.github.libchecker.kapk.DexLimits(),
+            16777216, visit, c);
+    }
+"""
+
+
 def shrink(folder, extra):
     folder.mkdir()
     src = folder / "Consumer.java"
@@ -120,5 +157,12 @@ with tempfile.TemporaryDirectory() as tmp:
     if args.dex:
         common = reader + dex_view
         for label, code in [("dex-view", common), ("typed", common + typed_visitor), ("ids", common + id_visitor)]:
+            raw, compressed = shrink(root / label, code)
+            print(f"{label:<16} {raw:>7} {compressed:>7}")
+
+    if args.scan:
+        common = reader + dex_view
+        for label, code in [("batch", common + scan), ("with-index", common + scan + caller_index),
+                            ("class-stream", reader + stream)]:
             raw, compressed = shrink(root / label, code)
             print(f"{label:<16} {raw:>7} {compressed:>7}")

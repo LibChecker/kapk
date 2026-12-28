@@ -181,6 +181,20 @@ contents, and retain partial results across recoverable operand errors.
 Benchmark typed and ID visitors on the same frozen input before comparing
 timings. See [DEX measurements](benchmarks/README.md#dex-measurements).
 
+## DEX scan boundaries
+
+- Share the DEX view across projections, but never share a numeric ID
+  across logical files. Close each borrowed view on return, failure and
+  cancellation. Compressed code queries need bounded random access.
+- Only publish a complete caller index. Its budget is independent of the
+  APK input and inflation limits. A single reader can hold up to four
+  immutable, entry-clipped page windows for interleaved DEX tables.
+- Keep the descriptor stream forward-only. Do not infer class definitions
+  from type IDs. A scan stopped by request cannot certify the remaining CRC.
+- Check the actual instrumentation test count. A runner installation
+  failure can leave Gradle reporting success with zero tests. If the
+  device appears twice, select the USB transport explicitly.
+
 ## Platform checks
 
 - Cross-link Linux tests with `./gradlew linkDebugTestLinuxArm64 linkDebugTestLinuxX64`.

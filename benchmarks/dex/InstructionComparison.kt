@@ -1,6 +1,5 @@
 package io.github.libchecker.kapk
 
-import android.util.Log
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,7 +56,7 @@ class InstructionComparison {
                     val full = dex.walk(true, first)
                     assertEquals(full, dex.walk(false, second))
                     assertEquals(first.trace, second.trace)
-                    Log.i(DEX_TAG, "instructions entry=${sample.path} refs=${first.count} classes=${full.classes} " +
+                    reportDex("instructions entry=${sample.path} refs=${first.count} classes=${full.classes} " +
                         "methods=${full.methods} instructions=${full.instructions} input=${input - apk.session.budget.inputLeft} " +
                         "inflated=${output - apk.session.budget.outputLeft}")
                 }

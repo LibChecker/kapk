@@ -1,0 +1,158 @@
+package io.github.libchecker.kapk
+
+import io.github.libchecker.kapk.binary.dexInput
+import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.Limit
+import io.github.libchecker.kapk.zip.AmbiguousEntry
+import io.github.libchecker.kapk.zip.ZipEntry
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+enum class DexEntryScope { ROOT, INCLUDING_NESTED }
+enum class DexFileVisit { CONTINUE, STOP }
+
+data class DexFilesVisited(val entries: Int, val logicalFiles: Int, val stopped: Boolean)
+
+data class DexEntryResult(val file: DexFile, val result: DexScanResult)
+
+data class DexArchiveResult(
+    val files: List<DexEntryResult>,
+    val visited: DexFilesVisited,
+) {
+    val matchedGroups: Set<String> get() = files.flatMapTo(mutableSetOf()) { it.result.matches.keys }
+}
+
+private val nestedDexPath = Regex("classes[0-9]*\\.dex")
+
+internal suspend fun ApkArchive.dexEntries(scope: DexEntryScope): List<ZipEntry> {
+    val names = mutableSetOf<String>()
+    return matchingEntries { entry ->
+        val name = entry.name ?: return@matchingEntries false
+        val selected = when (scope) {
+            DexEntryScope.ROOT -> dexPath.matches(name)
+            DexEntryScope.INCLUDING_NESTED -> nestedDexPath.matches(name.substringAfterLast('/'))
+        }
+        // Check before reporting an early hit, even if the duplicate occurs much later.
+        if (selected && !names.add(name)) throw AmbiguousEntry(name)
+        selected
+    }
+}
+
+/** Opens a physical entry only once, even for a DEX 041 container. Each callback borrows one view. */
+@Throws(Exception::class)
+suspend fun ApkArchive.visitDexFiles(
+    scope: DexEntryScope = DexEntryScope.ROOT,
+    limits: DexLimits = DexLimits(),
+    visit: suspend (DexFile, DexView) -> DexFileVisit,
+): ParseResult<DexFilesVisited> = visitFiles(scope, limits, null, visit)
+
+private suspend fun ApkArchive.visitFiles(
+    scope: DexEntryScope,
+    limits: DexLimits,
+    split: String?,
+    visit: suspend (DexFile, DexView) -> DexFileVisit,
+): ParseResult<DexFilesVisited> {
+    val entries = try {
+        dexEntries(scope)
+    } catch (e: Exception) {
+        return ParseResult.Failure(e.asIssue())
+    }
+    val context = currentCoroutineContext()
+    val issues = mutableListOf<ParseIssue>()
+    var logical = 0
+    var physical = 0
+    var stopped = false
+    outer@ for (entry in entries) {
+        context.ensureActive()
+        val path = requireNotNull(entry.name)
+        try {
+            physical++
+            val input = dexInput(entry)
+            var offset = 0L
+            do {
+                if (logical >= options.maxEntries) throw BudgetExceeded(Limit.ENTRIES)
+                input.dexView(entry.size, offset, limits, this).use { view ->
+                    logical++
+                    val file = DexFile(path, view.header, split)
+                    stopped = userCallback { visit(file, view) } == DexFileVisit.STOP
+                    offset += view.header.fileSize
+                }
+                context.ensureActive()
+                if (stopped) break@outer
+            } while (offset < entry.size)
+        } catch (failure: UserCallbackFailure) {
+            throw failure.original
+        } catch (e: Exception) {
+            issues += e.asIssue().inFile(null, path)
+            if (issues.size >= 1024) break
+        }
+    }
+    val summary = DexFilesVisited(physical, logical, stopped)
+    return if (issues.isEmpty()) ParseResult.Complete(summary) else ParseResult.Partial(summary, issues)
+}
+
+private fun ParseIssue.inFile(split: String?, path: String) =
+    copy(message = if (split == null) "$path: $message" else "$split/$path: $message")
+
+/** Evaluates pending groups in one pass per DEX. Annotations and pool projections span all files. */
+@Throws(Exception::class)
+suspend fun ApkArchive.scanDex(
+    query: DexScanQuery,
+    scope: DexEntryScope = DexEntryScope.ROOT,
+    limits: DexLimits = DexLimits(),
+): ParseResult<DexArchiveResult> = scanArchives(listOf(null to this), query, scope, limits)
+
+@Throws(Exception::class)
+suspend fun ApkSet.scanDex(
+    query: DexScanQuery,
+    scope: DexEntryScope = DexEntryScope.ROOT,
+    limits: DexLimits = DexLimits(),
+): ParseResult<DexArchiveResult> =
+    scanArchives(members.map { it.identity.splitName to it.archive }, query, scope, limits)
+
+private suspend fun scanArchives(
+    archives: List<Pair<String?, ApkArchive>>,
+    query: DexScanQuery,
+    scope: DexEntryScope,
+    limits: DexLimits,
+): ParseResult<DexArchiveResult> = parse { issues ->
+    val pending = query.groups.toMutableMap()
+    val remainingStrings = query.poolStrings.toMutableSet()
+    val results = mutableListOf<DexEntryResult>()
+    var entries = 0
+    var logical = 0
+    var stopped = false
+    for ((split, archive) in archives) {
+        val visited = archive.visitFiles(scope, limits, split) { file, view ->
+            val projected = query.copy(groups = pending, poolStrings = remainingStrings)
+            val result = view.scan(projected)
+            val value = when (result) {
+                is ParseResult.Complete -> result.value
+                is ParseResult.Partial -> {
+                    issues += result.issues.map { it.inFile(split, file.path) }
+                    result.value
+                }
+                is ParseResult.Failure -> {
+                    issues += result.issue.inFile(split, file.path)
+                    null
+                }
+            }
+            if (value != null) {
+                results += DexEntryResult(file, value)
+                for (key in value.matches.keys) pending.remove(key)
+                for (string in value.strings) remainingStrings.remove(string)
+            }
+            val done = pending.isEmpty() && remainingStrings.isEmpty() &&
+                query.annotations == null && query.stringPrefixes.isEmpty()
+            if (done || issues.size >= 1024) DexFileVisit.STOP else DexFileVisit.CONTINUE
+        }
+        val summary = visited.collect(split, issues)
+        if (summary != null) {
+            entries += summary.entries
+            logical += summary.logicalFiles
+            stopped = summary.stopped
+        }
+        if (stopped || issues.size >= 1024) break
+    }
+    DexArchiveResult(results, DexFilesVisited(entries, logical, stopped))
+}

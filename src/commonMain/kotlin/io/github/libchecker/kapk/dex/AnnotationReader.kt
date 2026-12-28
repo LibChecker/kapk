@@ -7,6 +7,7 @@ import io.github.libchecker.kapk.DexReferenceKind
 import io.github.libchecker.kapk.DexValue
 import io.github.libchecker.kapk.DexVisibility
 import io.github.libchecker.kapk.binary.checkedInt
+import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import kotlinx.coroutines.currentCoroutineContext
@@ -21,55 +22,59 @@ internal class AnnotationReader(private val dex: DexAccess, private val query: D
         for (i in 0 until dex.header.classes) {
             if (i % 128 == 0) context.ensureActive()
             dex.charge()
-            val definition = dex.classDef(i)
-            definition.seek(20)
-            val directory = definition.readU32Le()
-            if (directory == 0L) continue
-            definition.seek(0)
-            val owner = dex.type(definition.readU32Le().checkedInt())
-            if (query.owners != null && owner !in query.owners) continue
-            dex.data(directory, 16, 4)
-            val header = input.read(directory, 16)
-            val classSet = header.readU32Le()
-            val fields = header.readU32Le().checkedInt()
-            val methods = header.readU32Le().checkedInt()
-            val params = header.readU32Le().checkedInt()
-            require(fields <= dex.header.fields && methods <= dex.header.methods && params <= dex.header.methods)
-            var cursor = directory + 16
-            dex.data(cursor, 8L * (fields.toLong() + methods + params), 4)
-            if (DexAnnotationSite.CLASS in query.sites && classSet != 0L) {
-                readSet(classSet, owner, DexAnnotationSite.CLASS, null, null, emit)
-            }
-            suspend fun members(site: DexAnnotationSite, count: Int) {
-                val start = cursor
-                cursor += count * 8L
-                if (site !in query.sites) return
-                dex.charge(count)
-                var previous = -1
-                repeat(count) { i ->
-                    context.ensureActive()
-                    val item = input.read(start + i * 8L, 8)
-                    val id = item.readU32Le().checkedInt()
-                    require(id > previous)
-                    previous = id
-                    val offset = item.readU32Le()
-                    if (site == DexAnnotationSite.FIELD) dex.file.fields.at(id) else dex.file.methods.at(id)
-                    if (site != DexAnnotationSite.PARAMETER) {
-                        readSet(offset, owner, site, id, null, emit)
-                    } else {
-                        val n = listCount(offset)
-                        require(n == dex.method(id).parameters.size)
-                        repeat(n) { parameter ->
-                            val set = input.read(offset + 4L + parameter * 4L, 4).readU32Le()
-                            if (set != 0L) readSet(set, owner, site, id, parameter, emit)
-                        }
+            visitClass(dex.classDef(i), emit)
+        }
+    }
+
+    suspend fun visitClass(definition: BinaryReader, emit: (DexAnnotation) -> Unit) {
+        val context = currentCoroutineContext()
+        definition.seek(20)
+        val directory = definition.readU32Le()
+        if (directory == 0L) return
+        definition.seek(0)
+        val owner = dex.type(definition.readU32Le().checkedInt())
+        if (query.owners != null && owner !in query.owners) return
+        dex.data(directory, 16, 4)
+        val header = input.read(directory, 16)
+        val classSet = header.readU32Le()
+        val fields = header.readU32Le().checkedInt()
+        val methods = header.readU32Le().checkedInt()
+        val params = header.readU32Le().checkedInt()
+        require(fields <= dex.header.fields && methods <= dex.header.methods && params <= dex.header.methods)
+        var cursor = directory + 16
+        dex.data(cursor, 8L * (fields.toLong() + methods + params), 4)
+        if (DexAnnotationSite.CLASS in query.sites && classSet != 0L) {
+            readSet(classSet, owner, DexAnnotationSite.CLASS, null, null, emit)
+        }
+        suspend fun members(site: DexAnnotationSite, count: Int) {
+            val start = cursor
+            cursor += count * 8L
+            if (site !in query.sites) return
+            dex.charge(count)
+            var previous = -1
+            repeat(count) { i ->
+                context.ensureActive()
+                val item = input.read(start + i * 8L, 8)
+                val id = item.readU32Le().checkedInt()
+                require(id > previous)
+                previous = id
+                val offset = item.readU32Le()
+                if (site == DexAnnotationSite.FIELD) dex.file.fields.at(id) else dex.file.methods.at(id)
+                if (site != DexAnnotationSite.PARAMETER) {
+                    readSet(offset, owner, site, id, null, emit)
+                } else {
+                    val n = listCount(offset)
+                    require(n == dex.method(id).parameters.size)
+                    repeat(n) { parameter ->
+                        val set = input.read(offset + 4L + parameter * 4L, 4).readU32Le()
+                        if (set != 0L) readSet(set, owner, site, id, parameter, emit)
                     }
                 }
             }
-            members(DexAnnotationSite.FIELD, fields)
-            members(DexAnnotationSite.METHOD, methods)
-            members(DexAnnotationSite.PARAMETER, params)
         }
+        members(DexAnnotationSite.FIELD, fields)
+        members(DexAnnotationSite.METHOD, methods)
+        members(DexAnnotationSite.PARAMETER, params)
     }
 
     private suspend fun listCount(offset: Long): Int {

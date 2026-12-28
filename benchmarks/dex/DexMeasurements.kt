@@ -1,5 +1,7 @@
 package io.github.libchecker.kapk
 
+import android.app.Instrumentation
+import android.os.Bundle
 import android.os.Debug
 import android.os.SystemClock
 import android.util.Log
@@ -9,7 +11,14 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 
-internal const val DEX_TAG = "KapkDex"
+/** Send paired numbers through the runner too. Busy devices can drop individual logcat lines. */
+internal fun reportDex(message: String) {
+    Log.i("KapkDex", message)
+    val output = Bundle().apply {
+        putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\nKapkDex : $message\n")
+    }
+    InstrumentationRegistry.getInstrumentation().sendStatus(0, output)
+}
 
 internal fun fixedInput(): File {
     val context = InstrumentationRegistry.getInstrumentation().context
@@ -23,7 +32,7 @@ internal fun fixedInput(): File {
             out.outputStream().use { checked.copyTo(it) }
         }
     }
-    Log.i(DEX_TAG, "input sha256=${digest.digest().toHexString()} bytes=${out.length()}")
+    reportDex("input sha256=${digest.digest().toHexString()} bytes=${out.length()}")
     return out
 }
 
@@ -88,7 +97,7 @@ internal class DexMeasurements(private val name: String, private val iterations:
             val ns = times[side].sorted()
             val bytes = allocations[side].sorted()
             val growth = peak(expected, if (side == 0) first else second)
-            Log.i(DEX_TAG, "$name $label warm=$warmups n=$iterations p50ns=${ns[iterations / 2]} " +
+            reportDex("$name $label warm=$warmups n=$iterations p50ns=${ns[iterations / 2]} " +
                 "p95ns=${ns[(iterations * 95 - 1) / 100]} alloc=${bytes[iterations / 2]} heapGrowth=$growth")
         }
     }

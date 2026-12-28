@@ -2,6 +2,7 @@ package io.github.libchecker.kapk
 
 import io.github.libchecker.kapk.binary.BinaryInput
 import io.github.libchecker.kapk.binary.binaryInput
+import io.github.libchecker.kapk.binary.dexInput
 import io.github.libchecker.kapk.dex.DexAccess
 import io.github.libchecker.kapk.dex.DexReader
 import kotlinx.coroutines.currentCoroutineContext
@@ -82,5 +83,5 @@ suspend fun ApkArchive.openDex(
     limits: DexLimits = DexLimits(),
 ): ParseResult<DexView> = parse {
     val entry = entry(path)
-    binaryInput(entry).dexView(entry.size, headerOffset, limits, this)
+    dexInput(entry).dexView(entry.size, headerOffset, limits, this)
 }

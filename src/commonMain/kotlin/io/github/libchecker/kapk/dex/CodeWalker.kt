@@ -9,6 +9,7 @@ import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.UserCallbackFailure
 import io.github.libchecker.kapk.asIssue
 import io.github.libchecker.kapk.binary.checkedInt
+import io.github.libchecker.kapk.io.BinaryReader
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -57,11 +58,16 @@ internal class CodeWalker(private val dex: DexAccess, private val issues: Mutabl
     private var methods = 0
     var instructions = 0
     private var stopped = false
-    private var exhausted = false
+    var exhausted = false
+        private set
 
     fun summary() = DexTraversal(classes, methods, instructions, stopped)
 
-    private fun record(where: String, error: Exception) {
+    fun stop() {
+        stopped = true
+    }
+
+    fun record(where: String, error: Exception) {
         if (error is UserCallbackFailure) throw error
         val issue = error.asIssue()
         issues += issue.copy(message = "$where: ${issue.message}")
@@ -79,7 +85,7 @@ internal class CodeWalker(private val dex: DexAccess, private val issues: Mutabl
     internal class ScanLimit : Exception()
 
     suspend fun walk(
-        select: suspend (Int, Int) -> Boolean,
+        select: suspend (Int, Int, BinaryReader) -> Boolean,
         visit: suspend (EncodedMethod) -> DexVisit,
     ) {
         val context = currentCoroutineContext()
@@ -92,7 +98,7 @@ internal class CodeWalker(private val dex: DexAccess, private val issues: Mutabl
                 val ownerIndex = def.readU32Le().checkedInt()
                 dex.file.types.at(ownerIndex)
                 classes++
-                if (!select(ownerIndex, ordinal)) continue
+                if (!select(ownerIndex, ordinal, def) || exhausted || stopped) continue
                 def.seek(24)
                 val start = def.readU32Le()
                 if (start == 0L) continue

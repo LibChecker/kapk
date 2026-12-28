@@ -32,9 +32,26 @@ internal class BinaryReader(
 
     fun readWindow(count: Int) = BinaryReader(bytes, take(count), count)
 
+    /** An independent cursor that cannot expose bytes outside this view. */
+    fun windowAt(offset: Int, count: Int): BinaryReader {
+        require(offset >= 0 && count >= 0 && offset <= size - count)
+        return BinaryReader(bytes, start + offset, count)
+    }
+
     fun readBytes(count: Int): ByteArray {
         val index = take(count)
         return bytes.copyOfRange(index, index + count)
+    }
+
+    /** Fast path for short, non-NUL ASCII runs inside MUTF-8. No cursor advance on a miss. */
+    fun readAscii(count: Int): String? {
+        if (count !in 0..minOf(remaining, 4096)) return null
+        val at = start + position
+        for (i in at until at + count) {
+            if (bytes[i] <= 0) return null
+        }
+        position += count
+        return bytes.decodeToString(at, at + count)
     }
 
     fun startsWith(prefix: ByteArray): Boolean {

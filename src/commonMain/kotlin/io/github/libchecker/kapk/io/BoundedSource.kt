@@ -4,11 +4,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 
+internal class PageWindow(val offset: Long, val reader: BinaryReader)
+
 internal interface BoundedSource {
     val maxWindowBytes: Int
     val size: Long
     fun bytesInPage(offset: Long): Int
     fun slice(offset: Long, length: Long): BoundedSource
+    suspend fun pageWindow(offset: Long, count: Int): PageWindow
     suspend fun window(offset: Long, count: Int): BinaryReader
     suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit)
 }
@@ -76,6 +79,17 @@ internal class ReadSession(
             pages.remove(key)
             if (pages.size == maxPages) pages.remove(pages.keys.first())
             return Page(fetchStart, data).also { pages[key] = it }
+        }
+
+        override suspend fun pageWindow(offset: Long, count: Int): PageWindow = lock.withLock {
+            check(!closed)
+            currentCoroutineContext().ensureActive()
+            require(count in 1..bytesInPage(offset))
+            val cached = page(base + offset, count, 0)
+            // The page may have been populated by a parent or a sibling. Clip both ends.
+            val start = maxOf(base, cached.start)
+            val end = minOf(base + size, cached.end)
+            PageWindow(start - base, BinaryReader(cached.bytes, (start - cached.start).toInt(), (end - start).toInt()))
         }
 
         override suspend fun window(offset: Long, count: Int): BinaryReader = lock.withLock {

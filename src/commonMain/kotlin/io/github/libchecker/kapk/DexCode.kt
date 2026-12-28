@@ -69,7 +69,7 @@ data class DexTraversal(val classes: Int, val methods: Int, val instructions: In
 suspend fun DexView.declaredMethods(owners: Set<String>? = null): ParseResult<List<DexDeclaredMethod>> =
     codeResult { dex, walker ->
         val methods = mutableListOf<DexDeclaredMethod>()
-        walker.walk({ owner, _ -> owners == null || dex.type(owner) in owners }) { method ->
+        walker.walk({ owner, _, _ -> owners == null || dex.type(owner) in owners }) { method ->
             methods += method.resolve(dex)
             DexVisit.CONTINUE
         }
@@ -82,7 +82,7 @@ suspend fun DexView.visitInstructions(
     query: DexCodeQuery = DexCodeQuery(),
     visit: (DexInstruction) -> DexVisit,
 ): ParseResult<DexTraversal> = codeResult { dex, walker ->
-    walker.walk({ owner, _ -> query.owners == null || dex.type(owner) in query.owners }) { method ->
+    walker.walk({ owner, _, _ -> query.owners == null || dex.type(owner) in query.owners }) { method ->
         if (query.methodIds?.contains(method.index) == false) return@walk DexVisit.CONTINUE
         if (method.offset == 0L) {
             method.code(dex)
@@ -148,7 +148,7 @@ suspend fun DexView.visitReferenceIds(
     query: DexCodeQuery = DexCodeQuery(),
     visitor: DexReferenceVisitor,
 ): ParseResult<DexTraversal> = codeResult { dex, walker ->
-    walker.walk({ owner, _ -> query.owners == null || dex.type(owner) in query.owners }) { method ->
+    walker.walk({ owner, _, _ -> query.owners == null || dex.type(owner) in query.owners }) { method ->
         if (query.methodIds?.contains(method.index) == false) return@walk DexVisit.CONTINUE
         val code = method.code(dex) ?: return@walk DexVisit.CONTINUE
         method.checkOwner(dex)

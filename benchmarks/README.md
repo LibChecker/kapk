@@ -76,3 +76,50 @@ The R8 DEX profiles add an annotation and prefix reader to the manifest
 consumer, then add either the full instruction visitor or the ID visitor.
 Compare rows from the same script invocation. No test APK or reference
 parser is included in these release measurements.
+
+### Query and index experiments
+
+For the full matrix use the same frozen APK across runs. The reference
+workload uses `classes7.dex` for one file, adds `classes9.dex` for the
+two-file case, and tests the original APK as a whole. To reproduce it,
+build the instrumentation APK from the annotation stage (before the
+instruction visitors) separately and preserve that file. Verify the
+logged SHA-256 before comparing reports. To use another input, adapt
+the two sample paths to files containing annotations and code references.
+
+```sh
+./gradlew packageAndroidDeviceTest assembleAndroidMain -Pkapk.dexBenchmark
+adb -s "$serial" install -r -t build/outputs/apk/androidTest/kapk-androidTest.apk
+pkg=io.github.libchecker.kapk
+adb -s "$serial" shell am instrument -w \
+  -e class "$pkg.InstructionComparison,$pkg.QueryComparison,$pkg.IndexComparison,$pkg.ArchiveComparison,$pkg.PageComparison" \
+  "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > build/dex-benchmark/measurements.txt
+grep -E 'KapkDex|OK [(]' build/dex-benchmark/measurements.txt
+python3 benchmarks/r8_size.py --dex --scan
+```
+
+Check the test count and both rows of every pair. Prefer the instrumentation
+stream for measurements because logcat can drop lines. The benchmark code
+and frozen file are excluded when `kapk.dexBenchmark` is absent.
+
+- `QueryComparison` chooses the first and last distinct string operands
+  in traversal order and a string absent from the pool. It compares
+  the first actual use against typed instruction traversal.
+- `ArchiveComparison` compares six independent projections with one batch.
+  The same projection set covers class hits, method signatures, missing
+  methods, class annotations, and build marker prefixes. It verifies the
+  complete values and file origins before timing. Opening uses a fresh
+  archive for each sample. Reuse keeps the ZIP index and page cache alive.
+  Logged input counts include prefetch. Each full inflation charges the
+  compressed bytes once. The class enumeration check compares every
+  descriptor by logical file and original ordinal before timing.
+- `IndexComparison` includes index construction in the repeated-query
+  rows. Only the warm row starts with a previously built index. The
+  reported array size excludes runtime object headers.
+- `PageComparison` compares ordinary paged reads with four pinned
+  read-only windows over the same stored entry.
+
+Treat these as paired debug measurements on a fixed corpus. The break-even
+point depends on the file, query selectivity, and order. The R8 profiles
+measure release DEX size for different consumer call graphs, separately
+from device timing.

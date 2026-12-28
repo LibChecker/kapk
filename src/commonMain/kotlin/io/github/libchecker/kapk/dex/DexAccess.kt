@@ -29,6 +29,7 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
         codeUnitsLeft -= n
     }
     private val input = file.input
+    var callers: CallerIndex? = null
 
     private val mapCounts = mutableMapOf<Int, Int>()
 
@@ -83,7 +84,7 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
         if (n > charsLeft || n > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
         charsLeft -= n
         val encoded = input.read(body, minOf(file.size - body, 3L * n + 1).toInt())
-        val result = CharArray(n) { i ->
+        val result = encoded.readAscii(n) ?: CharArray(n) { i ->
             if (i % 4096 == 0) context.ensureActive()
             encoded.mutfChar()
         }.concatToString()
@@ -99,21 +100,55 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
 
     suspend fun text(index: Int): String = checkNotNull(string(index, Int.MAX_VALUE, false))
 
-    /** DEX string IDs are sorted by UTF-16 code units. Never read a long nonmatching suffix. */
+    /** DEX string IDs are sorted by UTF-16 code unit, not by raw MUTF-8 byte. */
+    private suspend fun compareString(index: Int, target: String): Int {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val slot = index and (cache.size - 1)
+        if (indices[slot] == index) return checkNotNull(cache[slot]).compareTo(target)
+        val offset = input.read(file.strings.at(index), 4).readU32Le()
+        data(offset, 2)
+        val length = input.read(offset, minOf(5L, file.size - offset).toInt())
+        val chars = length.uleb()
+        val body = offset + length.position
+        require(chars < file.size - body) { "Impossible DEX string length" }
+        val n = minOf(target.length, chars)
+        if (n > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
+        val encoded = input.read(body, minOf(3L * n + 1, file.size - body).toInt())
+        for (i in 0 until n) {
+            if (i % 4096 == 0) context.ensureActive()
+            if (charsLeft == 0) throw BudgetExceeded(Limit.STRINGS)
+            charsLeft--
+            val c = encoded.mutfChar()
+            if (c != target[i]) return c.compareTo(target[i])
+        }
+        if (n == chars) require(encoded.readU8() == 0) { "Unterminated DEX string" }
+        return chars.compareTo(target.length)
+    }
+
     suspend fun lowerBound(prefix: String): Int {
         var low = 0
         var high = header.strings
         while (low < high) {
             val mid = (low + high) ushr 1
-            if (string(mid, prefix.length, true)!! < prefix) low = mid + 1 else high = mid
+            if (compareString(mid, prefix) < 0) low = mid + 1 else high = mid
         }
         return low
     }
 
     suspend fun findString(value: String): Int? {
-        val index = lowerBound(value)
-        if (index == header.strings) return null
-        return index.takeIf { string(it, value.length, false) == value }
+        var low = 0
+        var high = header.strings
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            val comparison = compareString(mid, value)
+            when {
+                comparison < 0 -> low = mid + 1
+                comparison > 0 -> high = mid
+                else -> return mid
+            }
+        }
+        return null
     }
 
     suspend fun type(index: Int) = text(input.read(file.types.at(index), 4).readU32Le().checkedInt())
