@@ -1,0 +1,5 @@
+<resources>
+    <string name="title">Shared title</string>
+    <string name="language">fr-CA</string>
+    <bool name="enabled">true</bool>
+</resources>

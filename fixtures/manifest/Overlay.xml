@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.kapk.overlay">
+    <overlay android:targetPackage="dev.kapk.target" android:priority="13"
+        android:isStatic="true" android:category="dev.kapk.category" />
+    <application android:hasCode="false" />
+</manifest>

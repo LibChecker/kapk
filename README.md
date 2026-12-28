@@ -98,6 +98,31 @@ propagates to the caller.
 contents stable. Custom sources buffer compressed ranges up to
 `ApkOptions.maxBufferBytes`. File and Blob adapters stream those ranges.
 
+### Manifest declarations and projections
+
+Use `ApkManifest.read(xmlBytes, ManifestQuery.Full)` when another reader
+already owns the archive. The full result keeps application and component
+properties separate, preserves empty intent filters, and lists static
+library versions and certificate digests. Inspect `overlay`, `sharedUserId`,
+and `compileSdkVersion` on the manifest itself.
+
+For a single flag, request only its element and name. A resource reference
+stays typed until the caller resolves it. For example, an unresolved boolean
+is different from an explicit false value.
+
+```kotlin
+val nodes = apk.readManifestAttributes(setOf("allowBackup"), setOf("application")).getOrThrow()
+val flag = nodes.singleOrNull()?.attributes?.android("allowBackup")?.value
+val literal = flag?.asBoolean()
+val reference = flag?.reference
+```
+
+`BinaryXml.manifestAttributes` offers the same projection on compiled bytes.
+`BinaryXml.localeConfig` preserves locale references, even when AAPT2 strips
+namespaces but retains framework attribute IDs. Metadata distinguishes an
+explicit `android:resource` ID from an `android:value` reference. A damaged
+optional string can leave its key available in a partial result.
+
 ## Resolve resources
 
 Read an application label directly when it is literal text. If the label

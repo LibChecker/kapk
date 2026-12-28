@@ -19,7 +19,8 @@ ANDROID_SERIAL="$serial" ./gradlew connectedAndroidDeviceTest \
 grep KapkCompare build/outputs/androidTest-results/connected/*/*/*ReaderComparison*.txt
 ```
 
-The test compares manifest declarations, ZIP entry order, signing scheme
+The test compares manifest declarations, static library dependencies,
+permission SDK limits, component flags and icons, ZIP entry order, signing scheme
 indicators, and resource locales. It measures identity queries on the
 instrumentation APK and an archive with 4,097 entries. Each round alternates
 the order of the two readers. After 15 warmups it records 61 observations

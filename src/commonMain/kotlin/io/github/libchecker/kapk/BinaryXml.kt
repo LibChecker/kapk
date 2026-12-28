@@ -19,7 +19,29 @@ data class XmlAttribute(
     val resourceId: Int?,
     val raw: String?,
     val value: AndroidValue,
-)
+) {
+    /** Compiled strings take precedence over their source spelling, including an invalid string. */
+    val stringValue: String? get() = if (value.type == 3) value.text else raw
+
+    fun matchesAndroid(local: String, frameworkId: Int = 0): Boolean {
+        val id = resourceId ?: 0
+        if (frameworkId != 0 && id != 0 && id != -1) return id == frameworkId
+        return name.local == local && (name.namespace == ANDROID_NAMESPACE ||
+            (name.namespace == null && id ushr 24 == 1))
+    }
+}
+
+/** Attribute IDs survive AAPT2's --no-xml-namespaces option. Reject ambiguous values. */
+fun List<XmlAttribute>.android(local: String, frameworkId: Int = 0): XmlAttribute? {
+    var result: XmlAttribute? = null
+    for (attribute in this) {
+        if (attribute.matchesAndroid(local, frameworkId)) {
+            require(result == null) { "Duplicate Android attribute $local" }
+            result = attribute
+        }
+    }
+    return result
+}
 
 sealed interface XmlEvent {
     val line: Long
@@ -133,19 +155,23 @@ object BinaryXml {
                                 val key = field.readU32Le()
                                 val attr = XmlName(ns, strings.get(key))
                                 if (include(depth, name, attr)) {
-                                    val raw: String?
-                                    val value: AndroidValue
-                                    try {
-                                        raw = strings.optional(field.readU32Le())
-                                        value = field.typedValue(strings)
+                                    val report = if (depth == 0) null else invalidValue
+                                    val rawIndex = field.readU32Le()
+                                    val raw = try {
+                                        strings.optional(rawIndex)
                                     } catch (e: Exception) {
-                                        // The attribute stride is known. A bad optional value cannot
-                                        // move the cursor into another attribute or sibling element.
-                                        if (depth == 0 || invalidValue == null ||
-                                            (e !is IllegalArgumentException && e !is CharacterCodingException)
-                                        ) throw e
-                                        invalidValue(attr, line)
-                                        return@repeat
+                                        if (report == null || !e.isXmlValueError()) throw e
+                                        report(attr, line)
+                                        null
+                                    }
+                                    val bits = field.valueBits()
+                                    val value = try {
+                                        bits.withText(strings)
+                                    } catch (e: Exception) {
+                                        if (report == null || !e.isXmlValueError()) throw e
+                                        report(attr, line)
+                                        // Keep the key and raw index even when the referenced string is missing.
+                                        bits
                                     }
                                     val id = resourceMap?.takeIf { key < it.size / 4 }?.run {
                                         seek(key.toInt() * 4)
@@ -179,3 +205,5 @@ object BinaryXml {
     private suspend fun BinaryReader.name(pool: StringPool) =
         XmlName(pool.optional(readU32Le()), pool.get(readU32Le()))
 }
+
+private fun Exception.isXmlValueError() = this is IllegalArgumentException || this is CharacterCodingException

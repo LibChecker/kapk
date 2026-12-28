@@ -44,6 +44,11 @@ internal class ManifestReader(
     private val features = mutableListOf<UsesFeature>()
     private val components = mutableListOf<ManifestComponent>()
     private val appMetadata = mutableListOf<Metadata>()
+    private val appProperties = mutableListOf<Metadata>()
+    private val libraries = mutableListOf<StaticLibrary>()
+    private var library: LibraryBuilder? = null
+    private var rootAttributes: List<XmlAttribute>? = null
+    private var overlay: ManifestOverlay? = null
     private var sdk: SdkInfo? = null
     private var application: ManifestApplication? = null
     private var inApplication = false
@@ -60,21 +65,35 @@ internal class ManifestReader(
                 "uses-split" -> true
                 "uses-sdk" -> query.sdk
                 "application" -> query.application
+                "overlay" -> query.overlay
                 "uses-feature" -> query.features
                 in permissionTags -> query.permissions
                 else -> false
             }
-            2 -> inApplication && ((query.components && local in componentKinds) ||
-                (query.metadata && local == "meta-data"))
-            3 -> component != null && ((query.intentFilters && local == "intent-filter") ||
-                (query.metadata && local == "meta-data"))
+            2 -> inApplication && when (local) {
+                "uses-static-library" -> query.staticLibraries
+                "property" -> query.properties
+                "meta-data" -> query.metadata
+                else -> query.components && local in componentKinds
+            }
+            3 -> when (local) {
+                "additional-certificate" -> library != null
+                "property" -> component != null && query.properties
+                "meta-data" -> component != null && query.metadata
+                "intent-filter" -> component != null && query.intentFilters
+                else -> false
+            }
             4 -> filter != null && (local == "action" || local == "category" || local == "data")
             else -> false
         }
     }
 
     suspend fun read(bytes: ByteArray): ApkManifest {
-        BinaryXml.decode(bytes, ::readAttributes, { depth, _, attr -> depth != 0 || attr.local in rootFields }, ::invalidValue) { event ->
+        BinaryXml.decode(
+            bytes, ::readAttributes,
+            { depth, _, attr -> depth != 0 || query.rootAttributes || attr.local in rootFields },
+            ::invalidValue,
+        ) { event ->
             when (event) {
                 is XmlEvent.Start -> start(event)
                 is XmlEvent.End -> end(event.depth)
@@ -84,7 +103,8 @@ internal class ManifestReader(
         return ApkManifest(
             identity.copy(usesSplits = buildList { addAll(splits) }), query, sdk, application, permissions.takeIf { query.permissions },
             features.takeIf { query.features }, components.takeIf { query.components },
-            appMetadata.takeIf { query.metadata },
+            appMetadata.takeIf { query.metadata }, rootAttributes, overlay,
+            libraries.takeIf { query.staticLibraries }, appProperties.takeIf { query.properties },
         )
     }
 
@@ -92,6 +112,7 @@ internal class ManifestReader(
         if (tag.depth == 0) {
             require(tag.name == XmlName(null, "manifest")) { "Expected manifest root" }
             identity = readIdentity(tag)
+            if (query.rootAttributes) rootAttributes = tag.attributes
             return
         }
         if (tag.name.namespace != null) return
@@ -101,7 +122,11 @@ internal class ManifestReader(
                 "uses-split" -> splits += requireNotNull(tag.attr("name")?.text?.takeIf { it.isNotBlank() })
                 "uses-sdk" -> if (query.sdk) {
                     require(sdk == null) { "Duplicate uses-sdk" }
-                    sdk = SdkInfo(tag.attr("minSdkVersion"), tag.attr("targetSdkVersion"), tag.attr("maxSdkVersion"))
+                    sdk = SdkInfo(tag.attr("minSdkVersion"), tag.attr("targetSdkVersion"), tag.attr("maxSdkVersion"), tag.attributes)
+                }
+                "overlay" -> if (query.overlay) {
+                    require(overlay == null) { "Duplicate overlay" }
+                    overlay = ManifestOverlay(tag.attributes)
                 }
                 "application" -> {
                     require(!seenApplication) { "Duplicate application" }
@@ -110,16 +135,16 @@ internal class ManifestReader(
                     if (query.application) {
                         application = ManifestApplication(
                             tag.attr("name")?.text, tag.attr("label"), tag.attr("icon"),
-                            tag.attr("debuggable")?.boolean, tag.attr("allowBackup")?.boolean,
-                            tag.attr("extractNativeLibs")?.boolean, tag.attr("hasCode")?.boolean, tag.attributes,
+                            tag.attr("debuggable")?.asBoolean(), tag.attr("allowBackup")?.asBoolean(),
+                            tag.attr("extractNativeLibs")?.asBoolean(), tag.attr("hasCode")?.asBoolean(), tag.attributes,
                         )
                     }
                 }
                 in permissionTags -> if (query.permissions) {
-                    name(tag)?.let { permissions += UsesPermission(it, tag.attr("maxSdkVersion")?.integer, local) }
+                    name(tag)?.let { permissions += UsesPermission(it, tag.declaration("maxSdkVersion")?.integer, local) }
                 }
                 "uses-feature" -> if (query.features) {
-                    features += UsesFeature(tag.attr("name")?.text, tag.attr("required")?.boolean, tag.attr("glEsVersion")?.integer)
+                    features += UsesFeature(tag.attr("name")?.text, tag.attr("required")?.asBoolean(), tag.attr("glEsVersion")?.integer)
                 }
             }
             2 -> if (inApplication) {
@@ -128,13 +153,32 @@ internal class ManifestReader(
                     name(tag)?.let { component = ComponentBuilder(kind, it, tag) }
                 } else if (local == "meta-data" && query.metadata) {
                     metadata(tag)?.let { appMetadata += it }
+                } else if (local == "property" && query.properties) {
+                    metadata(tag)?.let { appProperties += it }
+                } else if (local == "uses-static-library" && query.staticLibraries) {
+                    val name = name(tag) ?: return
+                    val version = tag.declaration("version")?.integer
+                    val digest = tag.declaration("certDigest")?.text
+                    if (version == null || digest.isNullOrBlank()) {
+                        malformed("Incomplete static library at line ${tag.line}")
+                    } else {
+                        library = LibraryBuilder(name, version, digest)
+                    }
                 }
             }
-            3 -> component?.let { parent ->
-                if (local == "meta-data" && query.metadata) {
-                    metadata(tag)?.let { parent.metadata += it }
-                } else if (local == "intent-filter" && query.intentFilters) {
-                    filter = FilterBuilder(tag.attr("priority")?.integer)
+            3 -> when {
+                local == "additional-certificate" && library != null -> {
+                    val digest = tag.declaration("certDigest")?.text
+                    if (digest.isNullOrBlank()) malformed("Missing certificate at line ${tag.line}")
+                    else checkNotNull(library).certificates += digest
+                }
+                component != null -> {
+                    val parent = checkNotNull(component)
+                    when {
+                        local == "meta-data" && query.metadata -> metadata(tag)?.let { parent.metadata += it }
+                        local == "property" && query.properties -> metadata(tag)?.let { parent.properties += it }
+                        local == "intent-filter" && query.intentFilters -> filter = FilterBuilder(tag)
+                    }
                 }
             }
             4 -> filter?.let { parent ->
@@ -158,20 +202,25 @@ internal class ManifestReader(
         fun types(name: String) = tag.attr(name)?.text.orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
         return ApkIdentity(
             pkg, version, tag.attr("versionName"), text("split"), text("configForSplit"),
-            tag.attr("isFeatureSplit")?.boolean, splits, major, types("splitTypes"), types("requiredSplitTypes"),
+            tag.attr("isFeatureSplit")?.asBoolean(), splits, major, types("splitTypes"), types("requiredSplitTypes"),
         )
     }
 
-    private fun invalidValue(attr: XmlName, line: Long) {
+    private fun invalidValue(attr: XmlName, line: Long) = malformed("Invalid ${attr.local} at line $line")
+
+    private fun malformed(message: String) {
         if (issues.size >= 1024) throw BudgetExceeded(Limit.NODES)
-        issues += ParseIssue(IssueKind.MALFORMED, "Invalid ${attr.local} at line $line")
+        issues += ParseIssue(IssueKind.MALFORMED, message)
     }
 
+    // Some older writers omit the namespace for declaration attributes. Never
+    // apply this fallback to package, split, version codes or custom namespaces.
+    private fun XmlEvent.Start.declaration(key: String) = attr(key) ?: attr(key, null)
+
     private fun name(tag: XmlEvent.Start): String? {
-        val name = tag.attr("name")?.text
+        val name = tag.declaration("name")?.text
         if (!name.isNullOrBlank()) return name
-        if (issues.size >= 1024) throw BudgetExceeded(Limit.NODES)
-        issues += ParseIssue(IssueKind.MALFORMED, "Missing name on ${tag.name.local} at line ${tag.line}")
+        malformed("Missing name on ${tag.name.local} at line ${tag.line}")
         return null
     }
 
@@ -180,29 +229,39 @@ internal class ManifestReader(
     private fun end(depth: Int) {
         when (depth) {
             3 -> filter?.let {
-                component!!.filters.add(IntentFilter(it.priority, it.actions, it.categories, it.data))
+                component!!.filters.add(IntentFilter(it.tag.attr("priority")?.integer, it.actions, it.categories, it.data, it.tag.attributes))
                 filter = null
             }
-            2 -> component?.let {
-                val tag = it.tag
-                components += ManifestComponent(
-                    it.kind, it.name, it.name.qualify(identity.packageName), tag.attr("exported")?.boolean,
-                    tag.attr("enabled")?.boolean, tag.attr("process")?.text, tag.attr("targetActivity")?.text,
-                    tag.attr("authorities")?.text, it.metadata.takeIf { query.metadata },
-                    it.filters.takeIf { query.intentFilters }, tag.attributes,
-                )
-                component = null
+            2 -> {
+                library?.let { libraries += StaticLibrary(it.name, it.version, it.digest, it.certificates) }
+                library = null
+                component?.let {
+                    val tag = it.tag
+                    components += ManifestComponent(
+                        it.kind, it.name, it.name.qualify(identity.packageName), tag.attr("exported")?.asBoolean(),
+                        tag.attr("enabled")?.asBoolean(), tag.attr("process")?.text, tag.attr("targetActivity")?.text,
+                        tag.attr("authorities")?.text, it.metadata.takeIf { query.metadata },
+                        it.filters.takeIf { query.intentFilters }, tag.attributes,
+                        it.properties.takeIf { query.properties },
+                    )
+                    component = null
+                }
             }
             1 -> inApplication = false
         }
     }
 
+    private class LibraryBuilder(val name: String, val version: Int, val digest: String) {
+        val certificates = mutableListOf<String>()
+    }
+
     private class ComponentBuilder(val kind: ComponentKind, val name: String, val tag: XmlEvent.Start) {
         val metadata = mutableListOf<Metadata>()
+        val properties = mutableListOf<Metadata>()
         val filters = mutableListOf<IntentFilter>()
     }
 
-    private class FilterBuilder(val priority: Int?) {
+    private class FilterBuilder(val tag: XmlEvent.Start) {
         val actions = mutableListOf<String>()
         val categories = mutableListOf<String>()
         val data = mutableListOf<List<XmlAttribute>>()

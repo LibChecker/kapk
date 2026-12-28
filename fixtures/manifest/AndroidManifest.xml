@@ -1,0 +1,34 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.kapk.declarations" android:versionCode="9" android:sharedUserId="dev.kapk.shared">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="dev.kapk.permission" android:maxSdkVersion="30" />
+    <application android:name=".App" android:label="Example" android:process=":app"
+        android:theme="@android:style/Theme" android:localeConfig="@xml/locales"
+        android:extractNativeLibs="false" android:zygotePreloadName=".Preload">
+        <uses-static-library android:name="dev.kapk.shared" android:version="3" android:certDigest="01:23:45">
+            <additional-certificate android:certDigest="67:89" />
+        </uses-static-library>
+        <property android:name="android.app.appfunctions" android:value="functions.xml, secondary.xml" />
+        <meta-data android:name="resource" android:resource="@string/title" />
+        <meta-data android:name="value" android:value="@string/title" />
+        <meta-data android:name="float" android:value="2.5" />
+        <meta-data android:name="boolean" android:value="true" />
+        <activity android:name=".Main" android:enabled="@bool/enabled" android:exported="false"
+            android:icon="@android:drawable/ic_delete">
+            <intent-filter android:icon="@android:drawable/ic_dialog_info" android:priority="4">
+                <action android:name="dev.kapk.OPEN" />
+                <action android:name="dev.kapk.SHOW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="https" android:host="kapk.example" />
+                <data android:scheme="content" />
+            </intent-filter>
+            <intent-filter />
+            <meta-data android:name="owner" android:value="main" />
+        </activity>
+        <service android:name=".Service">
+            <property android:name="android.app.appfunctions.v2" android:value="modern.xml" />
+            <intent-filter />
+        </service>
+        <receiver android:name=".Receiver" />
+    </application>
+</manifest>

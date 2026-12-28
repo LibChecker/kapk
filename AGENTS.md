@@ -120,6 +120,15 @@ targets.
 - Report commands, results, and skipped targets with reasons. Keep temporary
   measurements and machine-specific paths out of project documentation.
 
+## Manifest compatibility
+
+- Keep declaration attributes in XML order and scoped to their original
+  elements. Consumers can choose their own precedence. A flattened overlay
+  map may discard attributes, so compare individual fields with AAPT2.
+- Preserve optional malformed string keys in partial results. Keep package
+  identity checks strict. Never substitute a raw string for an invalid typed
+  string, or an inferred boolean for an unresolved reference.
+
 ## ZIP queries
 
 - Use `ZipArchive.select` for a single scan. Use `index()` for repeated

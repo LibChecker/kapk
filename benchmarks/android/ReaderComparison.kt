@@ -8,6 +8,8 @@ import com.absinthe.libchecker.compat.ZipFileCompat
 import com.absinthe.libchecker.utils.apk.ApkSignatureSchemeDetector
 import com.absinthe.libchecker.utils.apk.locale.LocaleResourceTable
 import com.absinthe.libchecker.utils.manifest.FullManifestReader
+import com.absinthe.libchecker.utils.manifest.HiddenPermissionsReader
+import com.absinthe.libchecker.utils.manifest.StaticLibraryReader
 import com.absinthe.libchecker.utils.manifest.ManifestReader as LegacyManifest
 import com.absinthe.libchecker.utils.manifest.readArchiveManifest
 import com.absinthe.libchecker.utils.manifest.readManifestBytes
@@ -25,7 +27,10 @@ class ReaderComparison {
 
     @Test
     fun compareReaders() = runBlocking<Unit> {
-        val inputs = corpus() + mapOf("fixture" to baseApk(), "modern" to modernApk(), "split" to canadaApk())
+        val inputs = corpus() + mapOf(
+            "fixture" to baseApk(), "modern" to modernApk(), "split" to canadaApk(),
+            "manifest-declarations" to declarationsApk(), "manifest-overlay" to overlayApk(),
+        )
         for ((name, data) in inputs) {
             val file = File(context.cacheDir, "$name.apk")
             try {
@@ -75,12 +80,46 @@ class ReaderComparison {
                 assertEquals((high shl 32) or (code and 0xffffffffL), actual.identity.versionCode)
             }
             assertEquals(full.permissionList, actual.permissions!!.map { it.name })
+            assertEquals(full.properties["overlay"] == true, actual.overlay != null)
+            // The legacy flat map keeps only the last overlay attribute. Request the
+            // target alone and compare against the typed node, not that lossy map.
+            if (actual.overlay != null) {
+                val target = LegacyManifest.getManifestProperties(file, arrayOf("targetPackage"))
+                assertEquals(target["targetPackage"], actual.overlay.targetPackage)
+            }
+            assertEquals(full.properties["sharedUserId"], actual.sharedUserId)
+            assertEquals(full.properties["compileSdkVersion"]?.toString()?.toIntOrNull(), actual.compileSdkVersion)
+            assertEquals(
+                HiddenPermissionsReader.getHiddenPermissions(file),
+                actual.permissions.mapNotNull { p -> p.maxSdk?.let { p.name to it } }.toMap(),
+            )
+            assertEquals(
+                StaticLibraryReader.getStaticLibrary(file).mapValues { it.value.version to it.value.certDigest },
+                actual.staticLibraries!!.associate { it.name to (it.version to it.certDigest) },
+            )
             val components = actual.components!!
             fun names(vararg kinds: ComponentKind) = components.filter { it.kind in kinds }.map { it.name }
             assertEquals(full.activities, names(ComponentKind.ACTIVITY, ComponentKind.ALIAS))
             assertEquals(full.services, names(ComponentKind.SERVICE))
             assertEquals(full.receivers, names(ComponentKind.RECEIVER))
             assertEquals(full.providers, names(ComponentKind.PROVIDER))
+            val oldComponents = full.declaredActivities + full.declaredServices + full.declaredReceivers + full.declaredProviders
+            for (previous in oldComponents) {
+                val component = components.single { it.name == previous.name }
+                assertEquals(previous.icon, component.icon?.reference ?: 0)
+                assertEquals(previous.enabled?.data, component.enabledValue?.data)
+                assertEquals(previous.exported?.data, component.exportedValue?.data)
+                assertEquals(previous.hasIntentFilter, component.intentFilters!!.any {
+                    component.kind == ComponentKind.SERVICE || it.actions.isNotEmpty()
+                })
+            }
+            for ((key, old) in full.metadata) {
+                val metadata = actual.applicationMetadata!!.last { it.name == key }
+                assertEquals(old.resourceId, metadata.resourceId != null)
+                assertEquals(old.value.type, metadata.effectiveValue!!.type)
+                if (old.value.type == 3) assertEquals(old.value.toString(), metadata.effectiveValue!!.text)
+                else assertEquals(old.value.data, metadata.effectiveValue!!.data)
+            }
             val schemes = apk.signingInfo().getOrThrow().detectedSchemes.map { it.name }.toSet()
             assertEquals(ApkSignatureSchemeDetector.detect(file).map { it.replace(".", "") }.toSet(), schemes)
             ZipFileCompat(file).use { zip ->
