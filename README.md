@@ -60,6 +60,31 @@ propagates to the caller.
 contents stable. Custom sources buffer compressed ranges up to
 `ApkOptions.maxBufferBytes`. File and Blob adapters stream those ranges.
 
+## Resolve resources
+
+Read an application label directly when it is literal text. If the label
+is a reference, ask for a locale explicitly.
+
+```kotlin
+suspend fun label(apk: ApkArchive, locale: String): String? {
+    val label = apk.readManifest().getOrThrow().application?.label ?: return null
+    return label.text ?: label.reference?.let {
+        apk.resources.resolveString(it, locale).getOrThrow()
+    }
+}
+```
+
+`resources.locales()` lists packaged locale configurations.
+`resources.values(id)` returns variants with their keys, typed values,
+and configuration details. `resolve(id, locale)` follows simple aliases,
+tries the exact locale, then tries the unqualified value. Disable fallback
+with `fallback = false`. Device-specific qualifiers, themes, and complex
+resource bags require additional handling by the caller.
+
+Stored tables use bounded random access. Compressed tables are decoded once
+per archive within the buffer limit. Reading a single configuration does
+not verify the CRC of the entire stored table.
+
 ## Read compiled XML
 
 Pass the bytes of a compiled XML entry to `BinaryXml.visit` from a coroutine.
@@ -110,7 +135,7 @@ package name and original label reference available.
 
 ## Later work
 
-Later milestones cover resource resolution, explicit base and split APK
+Later milestones cover explicit base and split APK
 sets, native library offsets, and signing block inspection.
 Finding a signing block alone cannot establish that a signature is valid.
 

@@ -103,6 +103,7 @@ class ApkArchive internal constructor(
     internal val options: ApkOptions,
 ) : AutoCloseable {
     private var closed = false
+    val resources = ApkResources(this)
 
     internal fun checkOpen() = check(!closed) { "Archive closed" }
 
@@ -132,6 +133,7 @@ class ApkArchive internal constructor(
     override fun close() {
         if (closed) return
         closed = true
+        resources.clear()
         session.close()
         source.close()
     }
