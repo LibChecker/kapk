@@ -1,9 +1,10 @@
 # Large APK benchmarks
 
 The [timing tables](../../README.md#benchmarks) cover four standalone
-APKs. [results.csv](results.csv) contains timings in nanoseconds, median
-allocation, sampled heap growth, file reads, budget charges and inflated
-bytes for each workload. The samples stay outside the repository.
+APKs. [results.csv](results.csv) contains Android and desktop JVM timings
+in nanoseconds, median allocation, sampled heap growth, file reads,
+budget charges and inflated bytes. [Native and browser timings](portable/results.csv)
+cover the overview query. The APKs stay outside version control.
 
 ## Inputs
 
@@ -28,117 +29,158 @@ visibility requests. They do not count as declared components.
 
 ## Method
 
-The parser was built from `c22610f`. The Pixel 9a ran Android 17 (API 37)
-with a 256 MiB ART heap. The same debug test APK supplied the runner for
-both passes. Its SHA-256 was
-`ad9d62908ed79da37ab9b18c36c2cf6f8cd3018a6f901cfb6da724332205331e`.
-Android's `app_process` read the files directly from shared
-storage. The Mac used local copies on an M2 Pro with 32 GiB of memory,
-macOS 27.3 and an OpenJDK 17.0.11 Gradle test worker with a 1 GiB heap.
-Each runner computed SHA-256 before timing. Both ran with warm file caches.
-These are parser measurements. App startup, installation and downloads
-are outside the timing window.
+The library was built from `b61e484`. The Pixel 9a ran Android 17 (API 37)
+with a 256 MiB ART heap. The same debug test APK supplied the runner
+for both passes. Its SHA-256 was
+`199f35113f504f862fb84793f066c2a3c179b79ffa7b4254d3c8fdef8474eaa7`.
+Android's `app_process` read each file directly from shared storage.
+The Mac used local copies on an M2 Pro with 32 GiB of memory, macOS
+27.3 and an OpenJDK 17.0.11 test worker with a 1 GiB heap. Both runners
+hashed the inputs before timing and ran with warm file caches. Startup,
+installation and transfers are outside the timing window.
 
-The suite requires complete results. It compares normal and counted
-reads and checks each timed result against the corresponding untimed
-value. Java's `ZipFile` supplies independent entry counts, DEX paths,
-class counts, native library paths and manifest bytes. The latter go
-through the same Kotlin manifest decoder. The AAPT2 check above was
-separate. The report script also compares input hashes, summary fields,
+The suite requires complete results. It compares every timed value
+with an untimed reference, including the order of files and matches.
+Java's `ZipFile` supplies independent ZIP entry counts, DEX paths,
+class counts, native library paths and manifest bytes. The manifest
+bytes go through the Kotlin decoder. The AAPT2 check was separate.
+The report script compares file hashes and sizes, summary fields,
 DEX coverage and byte counters across runtimes.
 
-- **Identity, Basic and Full** each open and close a fresh archive in
-  selective mode. They include a central directory scan and one
-  manifest read. All three check the manifest entry CRC.
-- **Overview** opens one indexed archive, reads Basic, counts entries,
-  reads DEX headers, locates native libraries, inspects signing structures,
-  enumerates resource locales and resolves the default label. It reuses
-  the Basic projection. A DEX header read can stop before the entry CRC.
-- **Uncached and hit** read Basic again on an open, previously queried
-  archive. Both reuse the ZIP index. Only the first disables the manifest
-  cache. Each hit consumed zero additional input and output bytes.
-- **DEX batch** opens a fresh archive and visits every root DEX. The plan
-  checks for a definition of `androidx.startup.InitializationProvider`,
-  the exact pool string `Lkotlin/Metadata;` and strings beginning with
-  `~~D8{` or `~~R8{`. This is a table query. A pool hit alone does
-  not establish a code reference. All files are decompressed one at a
-  time for random access. Only this workload raises the cumulative output
-  limit from 256 to 512 MiB. The per-entry buffer limit stays at 64 MiB.
+- **Identity, Basic and Full** each open and close a selective archive
+  and check the full manifest entry CRC.
+- **Indexed and Overview** both open a fresh archive, read Basic, count
+  entries, read DEX headers, locate native libraries, inspect signing
+  structures, enumerate resource locales and resolve the default label.
+  The first builds a reusable index. The second calls `apk.overview()`.
+  They use the same bounded ZIP header reads. The program compares the
+  entire results with each other and with `Apk.overview(file)`.
+- **Uncached and hit** both read Basic again on a previously queried
+  archive. Only the first disables the manifest cache. Each hit consumed
+  zero additional input and output bytes.
+- **Markers and parallel** check for a definition of
+  `androidx.startup.InitializationProvider`, the exact pool string
+  `Lkotlin/Metadata;` and strings beginning with `~~D8{` or `~~R8{`.
+  All root DEX files are visited. This workload raises the cumulative
+  output limit from 256 to 512 MiB and retains the default 64 MiB
+  per-entry buffer limit. The desktop JVM runner compares the complete
+  serial and two-worker scan results. The Android runner uses serial
+  reads. A pool hit alone does not establish an instruction reference.
 
-The six archive operations alternate direction and rotate their starting
-position. Each gets 7 warmups and 31 samples. The separate DEX pass uses
-3 warmups and 21 samples. P50 and P95 use nearest ranks. Short cache hits
-include timer and coroutine overhead. P95 is sensitive to GC and scheduling.
+The seven archive operations alternate direction and rotate the starting
+position. Each gets 7 warmups and 31 samples. The DEX pass uses 3 warmups
+and 21 samples per variant. The JVM alternates serial and parallel order.
+P50 and P95 use nearest ranks. Scheduling, garbage collection and timer
+overhead can affect short queries and high percentiles.
 
-An untimed Okio file handle counts the bytes returned to the parser.
-A compressed entry reserves its full input size before inflation, even
-when a header probe stops early. The inflated counter includes read ahead.
-None of these counters measures physical disk traffic.
+## Reads and budget charges
 
-| APK | Manifest query read / inflated MiB | Overview read MiB | Overview input charge MiB | Overview inflated MiB | DEX batch read / inflated MiB |
+An untimed Okio file handle counts bytes returned to the parser, including
+read-ahead. A DEX header probe reserves the compressed entry before
+inflating a prefix. This explains why the overview input charge exceeds
+file reads. A prefix does not establish the full CRC. These counters do
+not measure physical storage traffic.
+
+All fresh operations read the midpoint of the central directory once
+on these large APKs. Repeated Basic reads avoided that range. This is
+a check for repeated scans on the selected inputs. The CSV column
+`worker_reads` is 1 if a thread other than the caller read file bytes.
+All four JVM parallel runs recorded worker reads.
+
+| APK | Manifest read / inflated MiB | Overview read MiB | Overview input charge MiB | Overview inflated MiB | DEX read / inflated MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat | 2.15 / 0.61 | 17.25 | 90.98 | 0.75 | 77.08 / 183.43 |
-| QQ | 2.51 / 0.39 | 18.76 | 173.91 | 0.73 | 160.66 / 430.72 |
-| Douyin | 4.17 / 0.73 | 22.50 | 198.57 | 1.15 | 183.96 / 454.38 |
-| Bilibili | 1.78 / 0.36 | 14.94 | 139.78 | 0.67 | 129.26 / 322.77 |
+| WeChat | 2.14 / 0.61 | 6.04 | 79.76 | 0.75 | 76.02 / 183.43 |
+| QQ | 2.50 / 0.39 | 7.47 | 162.61 | 0.73 | 158.12 / 430.72 |
+| Douyin | 4.16 / 0.73 | 9.82 | 185.88 | 1.15 | 180.80 / 454.38 |
+| Bilibili | 1.77 / 0.36 | 6.67 | 131.52 | 0.67 | 127.03 / 322.77 |
 
 ## Allocation and heap growth
 
-The next table gives median cumulative allocation and sampled heap
-growth in MiB, shown as **allocated / heap growth**. The heap figure
-comes from a separate pass. Compare the same runtime and operation.
+Each cell reports **median cumulative allocation / sampled heap growth**
+in MiB. The heap sampler runs after requesting GC in a separate untimed
+pass. It checks managed heap growth every 2 ms and once at completion.
+It can miss short peaks and include objects awaiting collection. Neither
+metric measures retained memory or process RSS.
 
-| APK | Runtime | Identity | Basic | Full | Overview | DEX batch |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat 8.0.81 | Pixel 9a | 6.2 / 6.2 | 6.2 / 6.2 | 11.7 / 11.8 | 29.8 / 29.9 | 404.3 / 201.9 |
-| QQ 9.5.0 | Pixel 9a | 5.6 / 5.6 | 5.6 / 5.7 | 9.5 / 9.5 | 38.3 / 38.4 | 940.4 / 238.9 |
-| Douyin 41.7.0 | Pixel 9a | 9.7 / 9.8 | 9.7 / 9.8 | 15.9 / 16.0 | 45.6 / 45.7 | 996.5 / 232.4 |
-| Bilibili 9.24.0 | Pixel 9a | 4.6 / 4.6 | 4.6 / 4.7 | 8.1 / 8.1 | 28.8 / 28.9 | 704.9 / 236.6 |
-| WeChat 8.0.81 | Mac JVM | 5.6 / 7.0 | 5.6 / 7.0 | 11.2 / 12.0 | 29.8 / 15.4 | 381.1 / 205.3 |
-| QQ 9.5.0 | Mac JVM | 5.0 / 6.0 | 5.0 / 5.8 | 8.8 / 9.0 | 39.6 / 26.5 | 889.8 / 222.2 |
-| Douyin 41.7.0 | Mac JVM | 8.6 / 9.0 | 8.6 / 9.0 | 15.0 / 15.8 | 47.0 / 29.6 | 942.9 / 243.2 |
-| Bilibili 9.24.0 | Mac JVM | 4.2 / 5.0 | 4.2 / 5.0 | 7.6 / 8.0 | 29.4 / 18.3 | 665.2 / 208.3 |
+| APK | Runtime | Identity | Basic | Full | Indexed | Overview | DEX serial | DEX parallel |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| WeChat | Pixel 9a | 5.5 / 5.6 | 5.5 / 5.6 | 11.0 / 11.1 | 17.2 / 17.4 | 10.5 / 10.5 | 25.4 / 25.6 | n/a |
+| QQ | Pixel 9a | 5.2 / 5.2 | 5.2 / 5.3 | 9.1 / 9.1 | 25.9 / 26.0 | 11.9 / 12.0 | 37.6 / 37.7 | n/a |
+| Douyin | Pixel 9a | 8.9 / 8.9 | 8.9 / 9.0 | 15.1 / 15.2 | 31.4 / 31.6 | 16.3 / 16.3 | 40.7 / 40.8 | n/a |
+| Bilibili | Pixel 9a | 4.2 / 4.3 | 4.2 / 4.3 | 7.7 / 7.7 | 19.7 / 19.8 | 10.6 / 10.6 | 29.6 / 29.7 | n/a |
+| WeChat | Mac JVM | 5.1 / 6.0 | 5.1 / 6.0 | 10.7 / 11.8 | 18.2 / 18.9 | 9.6 / 10.4 | 26.2 / 21.1 | 39.7 / 33.1 |
+| QQ | Mac JVM | 4.6 / 5.0 | 4.7 / 5.0 | 8.5 / 9.0 | 28.1 / 24.5 | 10.3 / 10.7 | 39.5 / 40.8 | 54.0 / 45.1 |
+| Douyin | Mac JVM | 8.0 / 9.0 | 8.0 / 9.0 | 14.4 / 15.0 | 33.8 / 34.6 | 14.4 / 14.9 | 42.2 / 29.8 | 53.9 / 35.3 |
+| Bilibili | Mac JVM | 3.9 / 4.0 | 3.9 / 4.0 | 7.3 / 7.9 | 20.9 / 21.1 | 9.5 / 9.9 | 30.5 / 25.5 | 43.8 / 35.2 |
 
 ART reports process-wide allocations in blocks. A zero median can include
-small allocations. The JVM reports allocations on the test thread. The
-heap sampler runs separately after requesting GC, checks managed heap use
-every 2 ms and includes the final reading. It can miss short peaks and
-includes objects awaiting collection. Cumulative allocation over a scan
-can exceed the heap size as the runtime reclaims earlier buffers. Neither
-metric measures retained memory or total process RSS.
+small allocations. The JVM uses the test thread for archive operations
+and sums live thread counters for both DEX variants so worker allocations
+are included. Thread churn can add noise. Compare like operations on
+the same runtime. The DEX batch projects markers and one class group.
+Queries that retain many annotations or scan method bodies have different
+allocation costs.
 
-## ZIP lookup comparison
+## Native and browser overviews
 
-The baseline uses `c6a82ca` with the same benchmark harness and inputs.
-Both builds handle the zero-size hexadecimal attributes in Douyin.
-The second build checks extra-field bounds before skipping unrelated
-names and decodes ASCII paths without creating a strict decoder.
-ZIP64 and Unicode path records still get their own readers. Input and
-inflated byte counts agreed across builds.
+The [portable timing loop](portable/OverviewComparison.kt) uses only
+public APIs. It opens a fresh archive for each measurement. The Kotlin/Native
+debug test ran on the same M2 Pro. Kotlin JS and Wasm development tests
+ran in ChromeHeadless 159. The browser loaded each verified local copy
+as a Blob before timing. These results measure the parser on an existing
+Blob. They exclude the time to load it and do not predict transfer time.
 
-P50 times below come from separate runs with the same build settings and
-sample counts. They include open and close. Small differences can reflect
-runtime noise. The displayed percentage uses unrounded times.
+Both queries use bounded header reads. The loop alternates their order,
+checks each complete result against the indexed reference, warms each path
+four times and records 21 samples per path. The columns show P50 / P95
+in milliseconds. The [portable CSV](portable/results.csv) contains 24
+sets of timings in nanoseconds. Compare timings within a target. Runtime
+and compilation settings differ between targets.
 
-| Runtime | APK | Identity before / after ms | Change | Overview before / after ms | Change | Overview allocated before / after MiB |
+| Target | APK | Indexed ms | Overview ms | P50 change |
+| --- | --- | ---: | ---: | ---: |
+| macOS arm64 | WeChat | 110.42 / 112.79 | 69.52 / 70.66 | -37.0% |
+| macOS arm64 | QQ | 183.07 / 186.79 | 95.81 / 97.12 | -47.7% |
+| macOS arm64 | Douyin | 218.59 / 224.30 | 125.31 / 129.54 | -42.7% |
+| macOS arm64 | Bilibili | 122.88 / 126.35 | 67.96 / 69.28 | -44.7% |
+| Chrome JS | WeChat | 130.80 / 137.50 | 119.40 / 127.60 | -8.7% |
+| Chrome JS | QQ | 191.70 / 216.90 | 149.70 / 165.40 | -21.9% |
+| Chrome JS | Douyin | 244.40 / 271.70 | 193.10 / 212.50 | -21.0% |
+| Chrome JS | Bilibili | 151.30 / 172.90 | 122.80 / 137.80 | -18.8% |
+| Chrome Wasm | WeChat | 152.30 / 167.00 | 131.80 / 144.00 | -13.5% |
+| Chrome Wasm | QQ | 206.00 / 220.90 | 170.10 / 184.90 | -17.4% |
+| Chrome Wasm | Douyin | 259.40 / 306.20 | 228.60 / 242.00 | -11.9% |
+| Chrome Wasm | Bilibili | 164.70 / 170.10 | 144.30 / 155.10 | -12.4% |
+
+To repeat the portable comparison, include `portable/OverviewComparison.kt`
+in a Kotlin test source set. Call `assess(key) { Apk.open(path) }` on
+macOS or `assess(key) { Apk.open(blob) }` in a browser coroutine.
+Use the first 12 characters of the sample hash as `key`. The
+`PROBE times` records use variant 0 for the indexed query and variant
+1 for the filtered overview.
+
+## Comparison with the previous build
+
+These P50 values use the same APK hashes, devices and sample counts
+as the results in `90e27cb:benchmarks/market/results.csv`.
+The earlier overview built a full ZIP index. The new one uses the same
+fields with a filtered scan. Both DEX columns run the serial marker
+query. The prior JVM allocation counter covered the test thread only.
+The runs were separate, so small timing changes can reflect system load.
+See the main README for the interleaved comparisons within one build.
+
+| Runtime | APK | Overview before / after ms | P50 change | DEX before / after s | P50 change | DEX allocated before / after MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Pixel 9a | WeChat | 72.50 / 11.26 | -84.5% | 119.77 / 59.93 | -50.0% | 40.94 / 29.82 |
-| Pixel 9a | QQ | 11.29 / 10.10 | -10.5% | 228.63 / 102.85 | -55.0% | 59.14 / 38.28 |
-| Pixel 9a | Douyin | 163.95 / 15.74 | -90.4% | 263.63 / 129.05 | -51.0% | 69.35 / 45.61 |
-| Pixel 9a | Bilibili | 8.89 / 8.03 | -9.7% | 151.18 / 73.50 | -51.4% | 42.58 / 28.81 |
-| Mac JVM | WeChat | 9.41 / 8.55 | -9.2% | 16.93 / 15.02 | -11.3% | 33.71 / 29.82 |
-| Mac JVM | QQ | 6.69 / 6.78 | +1.4% | 23.61 / 19.09 | -19.1% | 47.50 / 39.60 |
-| Mac JVM | Douyin | 13.58 / 11.60 | -14.6% | 30.40 / 25.31 | -16.7% | 55.56 / 47.02 |
-| Mac JVM | Bilibili | 6.05 / 6.11 | +1.0% | 16.89 / 14.55 | -13.8% | 34.59 / 29.37 |
+| Pixel 9a | WeChat | 59.93 / 15.51 | -74.1% | 1.46 / 0.62 | -57.6% | 404.3 / 25.4 |
+| Pixel 9a | QQ | 102.85 / 19.83 | -80.7% | 3.33 / 1.36 | -59.1% | 940.4 / 37.6 |
+| Pixel 9a | Douyin | 129.05 / 27.17 | -78.9% | 3.64 / 1.45 | -60.2% | 996.5 / 40.7 |
+| Pixel 9a | Bilibili | 73.50 / 15.84 | -78.5% | 2.73 / 0.97 | -64.5% | 704.9 / 29.6 |
+| Mac JVM | WeChat | 15.02 / 8.81 | -41.4% | 1.20 / 0.64 | -46.9% | 381.1 / 26.2 |
+| Mac JVM | QQ | 19.09 / 9.11 | -52.3% | 2.73 / 1.40 | -48.8% | 889.8 / 39.5 |
+| Mac JVM | Douyin | 25.31 / 12.58 | -50.3% | 2.98 / 1.58 | -47.2% | 942.9 / 42.2 |
+| Mac JVM | Bilibili | 14.55 / 7.82 | -46.2% | 2.01 / 1.02 | -49.2% | 665.2 / 30.5 |
 
-WeChat and Douyin carry timestamp extras on almost every entry. QQ
-and Bilibili have none. The selective lookup saved the most time on
-the two archives with extras. All four had ASCII ZIP names. The JVM
-identity measurements for QQ and Bilibili rose by 0.09 and 0.06 ms.
-The optimization targets name decoding. It does not reduce the bytes
-needed for a full DEX scan.
-
-## Reproduce the run
+## Reproduce the Android and JVM runs
 
 Use the kapk root, a JDK 17 toolchain, Android SDK and an explicitly
 selected device. Supply readable standalone APKs. Keep only the intended

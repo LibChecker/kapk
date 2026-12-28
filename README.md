@@ -500,51 +500,89 @@ budget. Each result reports whether that query completed.
 
 ## Benchmarks
 
-These runs use the same four APKs on a Pixel 9a running Android 17
-and an M2 Pro Mac running the desktop JVM on JDK 17. Each cell shows
-**P50 / P95** with warm file caches. Each query below includes opening
-and closing a fresh archive.
+We measured the same four APKs on a Pixel 9a running Android 17 and
+an M2 Pro Mac running OpenJDK 17. Each timing cell shows **P50 / P95**.
+The file cache was warm. Fresh reads include opening and closing the
+archive.
 
-| APK | Runtime | Identity ms | Basic ms | Full ms | Overview ms | DEX batch s |
+### Fresh reads in milliseconds
+
+Identity, Basic and Full select manifest fields. Indexed and Overview
+return the same Basic manifest, entry count, DEX headers, native library
+offsets, signing indicators, locales and default label. Indexed builds
+the full ZIP index. Overview keeps only the candidates for this query.
+Each operation had 7 warmups and 31 samples.
+
+| APK | Runtime | Identity | Basic | Full | Indexed | Overview |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat 8.0.81 | Pixel 9a | 11.26 / 21.22 | 11.09 / 17.84 | 18.45 / 28.94 | 59.93 / 78.80 | 1.46 / 1.48 |
-| QQ 9.5.0 | Pixel 9a | 10.10 / 13.01 | 9.68 / 11.27 | 14.67 / 21.33 | 102.85 / 122.81 | 3.33 / 3.34 |
-| Douyin 41.7.0 | Pixel 9a | 15.74 / 19.02 | 15.63 / 20.12 | 24.23 / 34.28 | 129.05 / 148.99 | 3.64 / 4.08 |
-| Bilibili 9.24.0 | Pixel 9a | 8.03 / 12.43 | 8.10 / 10.95 | 12.71 / 22.16 | 73.50 / 103.97 | 2.73 / 2.77 |
-| WeChat 8.0.81 | Mac JVM | 8.55 / 9.39 | 8.60 / 9.61 | 17.73 / 21.22 | 15.02 / 17.59 | 1.20 / 1.23 |
-| QQ 9.5.0 | Mac JVM | 6.78 / 7.35 | 6.92 / 7.49 | 14.00 / 14.55 | 19.09 / 22.63 | 2.73 / 2.83 |
-| Douyin 41.7.0 | Mac JVM | 11.60 / 39.24 | 11.40 / 23.99 | 22.69 / 35.54 | 25.31 / 62.03 | 2.98 / 3.27 |
-| Bilibili 9.24.0 | Mac JVM | 6.11 / 6.44 | 6.08 / 6.49 | 11.90 / 12.76 | 14.55 / 17.61 | 2.01 / 2.14 |
+| WeChat 8.0.81 | Pixel 9a | 8.64 / 12.02 | 8.39 / 16.10 | 16.50 / 25.17 | 50.22 / 68.11 | 15.51 / 21.28 |
+| QQ 9.5.0 | Pixel 9a | 8.65 / 13.25 | 8.79 / 13.40 | 14.12 / 18.62 | 94.76 / 115.31 | 19.83 / 27.04 |
+| Douyin 41.7.0 | Pixel 9a | 14.43 / 18.18 | 14.03 / 17.39 | 22.38 / 34.61 | 114.23 / 189.76 | 27.17 / 39.50 |
+| Bilibili 9.24.0 | Pixel 9a | 6.44 / 10.82 | 6.35 / 11.49 | 11.51 / 22.72 | 68.09 / 81.47 | 15.84 / 21.68 |
+| WeChat 8.0.81 | Mac JVM | 6.92 / 7.33 | 6.91 / 8.03 | 16.25 / 21.19 | 11.95 / 13.49 | 8.81 / 9.65 |
+| QQ 9.5.0 | Mac JVM | 5.54 / 6.02 | 5.56 / 6.01 | 12.73 / 13.23 | 15.28 / 19.26 | 9.11 / 9.92 |
+| Douyin 41.7.0 | Mac JVM | 9.23 / 9.93 | 9.39 / 9.96 | 20.24 / 21.08 | 20.11 / 23.39 | 12.58 / 13.70 |
+| Bilibili 9.24.0 | Mac JVM | 5.06 / 5.45 | 5.15 / 5.53 | 11.15 / 11.82 | 12.33 / 14.53 | 7.82 / 8.27 |
 
-Identity, Basic and Full request different manifest fields. Overview
-builds the ZIP index and reads Basic, DEX headers, native library offsets,
-signing indicators, resource locales and the default label. Each operation
-had 7 warmups and 31 samples.
+On these inputs, `Apk.overview` reduced median time by
+69.1% to 79.1% on the Pixel and 26.3% to 40.4% on the desktop JVM
+compared with the indexed query in the same build.
 
-The separate DEX batch checks a class definition, a pool string and
-D8/R8 prefixes across all root DEX files. It uses 3 warmups and 21 samples.
-The batch inflates 183.43 to 454.38 MiB per APK. Its output budget is
-512 MiB. The other workloads use the default byte budgets.
+### Overview on Native and web targets
+
+We also measured Kotlin/Native on macOS and JS and Wasm in headless
+Chrome 159. Each cell shows **P50 / P95 in ms**
+after 4 warmups and 21 samples. The browser opened a local Blob.
+Loading the Blob was outside the timing window.
+
+| APK | macOS arm64 | Chrome JS | Chrome Wasm |
+| --- | ---: | ---: | ---: |
+| WeChat | 69.52 / 70.66 | 119.40 / 127.60 | 131.80 / 144.00 |
+| QQ | 95.81 / 97.12 | 149.70 / 165.40 | 170.10 / 184.90 |
+| Douyin | 125.31 / 129.54 | 193.10 / 212.50 | 228.60 / 242.00 |
+| Bilibili | 67.96 / 69.28 | 122.80 / 137.80 | 144.30 / 155.10 |
+
+See the [portable comparison](benchmarks/market/README.md#native-and-browser-overviews)
+for the indexed timings and build configurations.
+
+### DEX table queries in seconds
+
+The batch checks a class definition, a pool string and D8/R8 prefixes
+across every root DEX. It does not walk method bodies. Every root DEX
+in these inputs uses DEFLATE. The cumulative output budget was 512 MiB
+for this batch. All archive queries used the default byte budgets.
+Each variant had 3 warmups and 21 samples.
+
+| APK | DEX files | Inflated MiB | Pixel serial | Mac serial | Mac two workers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WeChat | 18 | 183.43 | 0.62 / 0.62 | 0.64 / 0.66 | 0.35 / 0.42 |
+| QQ | 43 | 430.72 | 1.36 / 1.37 | 1.40 / 1.41 | 0.74 / 0.77 |
+| Douyin | 54 | 454.38 | 1.45 / 1.49 | 1.58 / 1.64 | 0.83 / 1.24 |
+| Bilibili | 39 | 322.77 | 0.97 / 1.01 | 1.02 / 1.03 | 0.56 / 0.58 |
+
+The desktop JVM read-ahead path reduced median time by
+45.1% to 47.5% relative to serial reads in the same run. A second
+output buffer increased median allocation by about 12 to 15 MiB.
+Android uses the serial path.
 
 ### Repeated Basic reads
 
-Each path reuses its open archive's ZIP index. Disabling the manifest
-cache repeats the decode. A cache hit needs no additional file reads or inflation.
-The hit columns use microseconds. Each cell shows **P50 / P95** after
-7 warmups and 31 samples.
+Each path reuses an open archive and its ZIP index. A cache hit avoids
+all additional reads and inflation. The hit columns use microseconds.
+Each variant had 7 warmups and 31 samples.
 
 | APK | Pixel uncached ms | Pixel hit µs | Mac uncached ms | Mac hit µs |
 | --- | ---: | ---: | ---: | ---: |
-| WeChat 8.0.81 | 5.33 / 8.78 | 14.89 / 30.84 | 7.60 / 7.89 | 3.50 / 10.46 |
-| QQ 9.5.0 | 3.91 / 6.17 | 7.97 / 23.76 | 5.59 / 6.03 | 6.62 / 12.04 |
-| Douyin 41.7.0 | 6.38 / 10.77 | 10.42 / 17.33 | 9.60 / 27.31 | 5.42 / 15.67 |
-| Bilibili 9.24.0 | 3.67 / 7.88 | 6.39 / 29.34 | 5.36 / 5.55 | 2.46 / 10.00 |
+| WeChat | 3.48 / 6.41 | 12.86 / 40.85 | 5.92 / 6.43 | 5.21 / 9.33 |
+| QQ | 2.54 / 4.89 | 8.54 / 60.95 | 4.36 / 4.58 | 5.79 / 11.92 |
+| Douyin | 4.31 / 8.64 | 9.24 / 29.38 | 7.46 / 7.62 | 5.33 / 21.17 |
+| Bilibili | 2.53 / 5.56 | 8.22 / 26.65 | 4.33 / 4.49 | 4.04 / 14.62 |
 
-See the [benchmark method and ZIP comparison](benchmarks/market/README.md)
-for input hashes, verification and commands. The [full results](benchmarks/market/results.csv)
-include allocations, sampled heap growth and byte counts. The
-[R8 comparison](benchmarks/README.md#r8-size-for-the-same-consumer) measures
-release code size separately.
+The [benchmark guide](benchmarks/market/README.md) covers input hashes,
+reproduction, memory use and the comparison with the previous build.
+The [CSV](benchmarks/market/results.csv) includes timings, byte counts
+and allocation counters. The [R8 comparison](benchmarks/README.md#r8-size-for-the-same-consumer)
+measures release code size separately.
 
 ## Scope
 

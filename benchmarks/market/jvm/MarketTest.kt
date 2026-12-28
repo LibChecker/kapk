@@ -12,6 +12,10 @@ class MarketTest {
         val bean = ManagementFactory.getThreadMXBean() as ThreadMXBean
         check(bean.isThreadAllocatedMemorySupported)
         bean.isThreadAllocatedMemoryEnabled = true
-        runMarket(System.getProperty("kapk.marketBenchmark"), files) { bean.currentThreadAllocatedBytes }
+        val mode = System.getProperty("kapk.marketBenchmark")
+        runMarket(mode, files, parallel = { query -> scanDexParallel(query).getOrThrow() }) {
+            if (mode == "dex") bean.getThreadAllocatedBytes(bean.allThreadIds).sumOf { it.coerceAtLeast(0L) }
+            else bean.currentThreadAllocatedBytes
+        }
     }
 }

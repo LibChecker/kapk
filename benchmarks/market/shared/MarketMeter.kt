@@ -11,11 +11,29 @@ import okio.Path.Companion.toPath
 
 /** Count bytes returned to Okio, including inflater input read ahead, in an untimed pass. */
 internal class ReadMeter : ForwardingFileSystem(FileSystem.SYSTEM) {
+    private val caller = Thread.currentThread()
+    private var midpoint = -1L
     var bytes = 0L
         private set
+    var midpointReads = 0
+        private set
+    var workerReads = false
+        private set
 
-    suspend fun open(file: File, options: ApkOptions) =
-        Apk.openOwned(FileArchiveSource(this, file.path.toPath()), options)
+    suspend fun open(file: File, options: ApkOptions): ApkArchive {
+        val apk = Apk.openOwned(FileArchiveSource(this, file.path.toPath()), options)
+        val directory = apk.zip.directory
+        midpoint = directory.offset + directory.size / 2
+        return apk
+    }
+
+    @Synchronized
+    private fun record(offset: Long, count: Int) {
+        if (count <= 0) return
+        bytes += count
+        if (offset <= midpoint && midpoint < offset + count) midpointReads++
+        if (Thread.currentThread() !== caller) workerReads = true
+    }
 
     override fun openReadOnly(file: Path): FileHandle {
         val delegate = super.openReadOnly(file)
@@ -23,7 +41,7 @@ internal class ReadMeter : ForwardingFileSystem(FileSystem.SYSTEM) {
             override fun protectedSize() = delegate.size()
             override fun protectedClose() = delegate.close()
             override fun protectedRead(fileOffset: Long, array: ByteArray, arrayOffset: Int, byteCount: Int): Int =
-                delegate.read(fileOffset, array, arrayOffset, byteCount).also { if (it > 0) bytes += it }
+                delegate.read(fileOffset, array, arrayOffset, byteCount).also { record(fileOffset, it) }
 
             override fun protectedWrite(fileOffset: Long, array: ByteArray, arrayOffset: Int, byteCount: Int) =
                 error("Read only")
@@ -77,7 +95,7 @@ internal suspend fun measure(
     repeat(warmups + samples) { round ->
         for (slot in cases.indices) {
             val position = if (round % 2 == 0) slot else cases.lastIndex - slot
-            val index = (round / 2 + position) % cases.size
+            val index = if (cases.size == 2) position else (round / 2 + position) % cases.size
             val case = cases[index]
             val before = allocated()
             val start = System.nanoTime()

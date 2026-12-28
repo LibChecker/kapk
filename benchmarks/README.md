@@ -142,20 +142,20 @@ adb -s "$serial" shell am instrument -w -e class "$pkg.ApiComparison" \
   "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
 ```
 
-On a Pixel 9a, the frozen input had 32 ZIP entries and 11 DEX files.
+The Pixel 9a run used `b61e484` and a frozen APK with 32 entries and 11 DEX files.
 Its SHA-256 was `42611e14c399781209de1c76a36f0a241e50f9f63d2af60bd0c02509f9c778cf`.
 A new test APK can differ. Keep the hash with the results.
 
 | Operation | Variant | Warmups | Samples | P50 ms | P95 ms | Median allocated bytes | Sampled heap growth in bytes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Full, Basic, Identity | Cache off | 20 | 101 | 2.148 | 6.263 | 65,536 | 163,840 |
-| Full, Basic, Identity | Cache hit | 20 | 101 | 0.054 | 0.106 | 0 | 98,304 |
-| Eight name lookups | Selective | 10 | 61 | 0.701 | 0.946 | 0 | 65,536 |
-| Eight name lookups | Indexed | 10 | 61 | 0.084 | 0.115 | 0 | 131,072 |
-| Read one DEX | Buffer | 9 | 41 | 4.932 | 5.837 | 827,392 | 958,464 |
-| Read one DEX | Stream | 9 | 41 | 4.620 | 5.433 | 462,848 | 565,248 |
-| Batch scan | Reuse plan | 9 | 41 | 15.945 | 23.542 | 2,232,320 | 2,359,296 |
-| Batch scan | Build DSL each time | 9 | 41 | 15.955 | 24.094 | 2,228,224 | 2,359,296 |
+| Full, Basic, Identity | Cache off | 20 | 101 | 1.958 | 6.032 | 65,536 | 196,608 |
+| Full, Basic, Identity | Cache hit | 20 | 101 | 0.058 | 0.132 | 0 | 98,304 |
+| Eight name lookups | Selective | 10 | 61 | 0.647 | 0.819 | 0 | 131,072 |
+| Eight name lookups | Indexed | 10 | 61 | 0.081 | 0.097 | 0 | 98,304 |
+| Read one DEX | Buffer | 9 | 41 | 2.180 | 2.596 | 462,848 | 593,920 |
+| Read one DEX | Stream | 9 | 41 | 4.045 | 5.408 | 434,176 | 565,248 |
+| Batch scan | Reuse plan | 9 | 41 | 16.748 | 24.356 | 2,232,320 | 2,359,296 |
+| Batch scan | Build DSL each time | 9 | 41 | 16.451 | 27.446 | 2,228,224 | 2,359,296 |
 
 The test checks values and completeness before alternating each pair.
 The first three pairs reuse open archives. Each uncached manifest sequence
@@ -166,28 +166,32 @@ each run. Both plans visited 1,305 methods and 30,131 instructions.
 
 The ART allocation counter advances in blocks, so a median of zero can
 include small allocations. An untimed pass samples managed heap growth
-every 2 ms. Short operations can finish between samples. The DSL timings
-were close, with a slightly higher p95 when rebuilding the plan. Streaming
-reduced median allocation by 44% on this entry.
+every 2 ms. Short operations can finish between samples. Rebuilding
+the DSL plan had a slightly higher p95. On this compressed entry the
+direct buffer read had a lower median latency. Streaming saved about
+6% in median allocation and can process entries above the buffer limit.
 
 ### R8 size for the same consumer
 
-Run `python3 benchmarks/r8_size.py --dex --scan` after `assembleAndroidMain`.
-R8 9.5.29 targeted API 26 in release mode. The two builds use the same
-Java entry points. Values are bytes for the whole sample consumer.
+Run `python3 benchmarks/r8_size.py --dex --scan --overview` after
+`assembleAndroidMain`. R8 9.5.29 targeted API 26 in release mode. The
+baseline uses `90e27cb` and the current build uses `b61e484`. Values
+are bytes for the whole sample consumer. The overview profile calls
+the new shortcut, so it has no equivalent baseline entry point.
 
-| Reachable code | P13 raw DEX | Current raw DEX | P13 zlib-9 | Current zlib-9 | Compressed change |
+| Reachable code | Prior raw DEX | Current raw DEX | Prior zlib-9 | Current zlib-9 | Compressed change |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Dependencies only | 52,944 | 52,944 | 28,481 | 28,481 | 0 |
-| Basic manifest | 208,944 | 217,344 | 111,895 | 116,468 | +4,573 |
-| DEX view | 254,904 | 259,576 | 136,002 | 139,047 | +3,045 |
-| Typed instructions | 281,620 | 286,292 | 150,841 | 153,527 | +2,686 |
-| Reference IDs | 275,940 | 280,636 | 148,609 | 151,186 | +2,577 |
-| Batch scan | 306,956 | 311,700 | 165,081 | 168,123 | +3,042 |
-| Batch with caller index | 316,344 | 320,988 | 170,502 | 173,138 | +2,636 |
-| Class stream | 281,056 | 289,808 | 152,126 | 156,815 | +4,689 |
+| Basic manifest | 217,344 | 222,720 | 116,468 | 119,261 | +2,793 |
+| DEX view | 259,576 | 264,856 | 139,047 | 141,978 | +2,931 |
+| Typed instructions | 286,292 | 291,496 | 153,527 | 156,558 | +3,031 |
+| Reference IDs | 280,636 | 285,856 | 151,186 | 153,794 | +2,608 |
+| Batch scan | 311,700 | 319,952 | 168,123 | 172,406 | +4,283 |
+| Batch with caller index | 320,988 | 329,348 | 173,138 | 177,723 | +4,585 |
+| Class stream | 289,808 | 295,192 | 156,815 | 159,890 | +3,075 |
+| APK overview | n/a | 278,684 | n/a | 150,319 | n/a |
 
-The P13 baseline is `db14950`. The current build is `c22610f`.
-The extra code includes bounded manifest caching and projection.
-R8 removes unused public APIs in these profiles.
-A consumer that calls more entry points will retain different code.
+The basic reader adds 90,780 compressed bytes over dependencies alone.
+The overview adds 121,838 bytes. The Android artifact excludes the JVM
+read-ahead implementation. A consumer that calls more entry points can
+retain a different set of classes.
