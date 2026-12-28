@@ -9,6 +9,8 @@ queries with one ZIP32 or ZIP64 index.
 consumer. The parser runs independently of Android framework services.
 No artifact has been published.
 
+[Architecture](#architecture) · [Benchmarks](#benchmarks) · [Kotlin examples](samples/consumer/src/commonMain/kotlin/Example.kt)
+
 ## Use a local checkout
 
 In your project's `settings.gradle.kts`, include the kapk checkout.
@@ -403,29 +405,97 @@ parameter list matches all overloads. An empty list requires no parameters.
   are retained. Use `dropCallerIndex()` or close the view to release it.
   Single searches, especially early hits, can be cheaper without an index.
 
-## How a query works
+## Architecture
 
-To read a package name in a browser, kapk reads the end of the selected
-file, locates the ZIP central directory, and finds `AndroidManifest.xml`.
-It can then decode the manifest without loading the whole APK or reading
-the DEX files. Further queries can reuse the same archive index.
+All targets share the Kotlin parsers. Platform adapters handle file
+access and raw DEFLATE. The browser SDK and Swift framework call the
+same readers.
 
 ```mermaid
-flowchart TD
-    Source["File, byte array, browser Blob, or custom source"] --> IO["Bounded random access"]
-    IO --> ZIP["ZIP / ZIP64 directory and entry readers"]
-    ZIP --> XML["Android binary XML (AXML)"]
-    XML --> Manifest["Manifest declarations"]
-    ZIP --> Table["Resource table (ARSC)"]
-    Manifest --> Label["Application label lookup"]
-    Table --> Label
-    ZIP --> Libraries["Native libraries by ABI"]
+flowchart TB
+    Local["Android, JVM, Native<br/>File handles via Okio"]
+    Web["Browser JS and Wasm<br/>Blob slices and streams"]
+    Memory["All targets<br/>Bytes or custom sources"]
+    Session["ReadSession<br/>Pages and byte budgets"]
+    Zip["ZIP32 and ZIP64<br/>Scan or reuse the index"]
+    Local --> Session
+    Web --> Session
+    Memory --> Session
+    Session --> Zip
+    Zip --> Archive["ApkArchive<br/>Entry reads and offsets"]
+    Zip --> Set["ApkSet from APKS or XAPK<br/>Selected member archives"]
+    Set --> Archive
+    Archive --> XML["Binary XML<br/>AXML events"]
+    Archive --> ARSC["Resources<br/>ARSC configurations"]
+    Archive --> DEX["DexView<br/>Tables and instructions"]
+    Archive --> Native["Native libraries<br/>ZIP offsets and ELF"]
+    Archive --> Signing["Signing blocks<br/>Structure only"]
+    XML --> Manifest["Manifest fields<br/>Bounded result cache"]
+    Manifest --> Values["ResourceResolver<br/>Labels, paths and aliases"]
+    ARSC --> Values
+    DEX --> Evidence["Batch queries<br/>Optional caller index"]
+
+    classDef input fill:#e6f3f0,stroke:#327568,color:#123e39
+    classDef core fill:#e9efff,stroke:#5069aa,color:#152f63
+    classDef reader fill:#f4f5f7,stroke:#7b8492,color:#252d3a
+    class Local,Web,Memory input
+    class Session,Zip,Archive,Set core
+    class XML,ARSC,DEX,Native,Signing,Manifest,Values,Evidence reader
 ```
 
-For example, if the manifest declares `android:label="@string/app_name"`,
-the manifest reader preserves the resource ID. Callers can request
-the text separately. A damaged resource table should still leave the
-package name and original label reference available.
+For a package name, `Apk.identity` locates the central directory and
+reads the manifest. It leaves resource tables and DEX files untouched.
+For several queries, keep one `ApkArchive` open to reuse the index.
+Selected nested APKs have their own indexes and share the outer byte
+budget. Each result reports whether that query completed.
+
+## Benchmarks
+
+These runs use the same four APKs on a Pixel 9a running Android 17
+and an M2 Pro Mac running the desktop JVM on JDK 17. Each cell shows
+**P50 / P95** with warm file caches. Each query below includes opening
+and closing a fresh archive.
+
+| APK | Runtime | Identity ms | Basic ms | Full ms | Overview ms | DEX batch s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| WeChat 8.0.81 | Pixel 9a | 11.26 / 21.22 | 11.09 / 17.84 | 18.45 / 28.94 | 59.93 / 78.80 | 1.46 / 1.48 |
+| QQ 9.5.0 | Pixel 9a | 10.10 / 13.01 | 9.68 / 11.27 | 14.67 / 21.33 | 102.85 / 122.81 | 3.33 / 3.34 |
+| Douyin 41.7.0 | Pixel 9a | 15.74 / 19.02 | 15.63 / 20.12 | 24.23 / 34.28 | 129.05 / 148.99 | 3.64 / 4.08 |
+| Bilibili 9.24.0 | Pixel 9a | 8.03 / 12.43 | 8.10 / 10.95 | 12.71 / 22.16 | 73.50 / 103.97 | 2.73 / 2.77 |
+| WeChat 8.0.81 | Mac JVM | 8.55 / 9.39 | 8.60 / 9.61 | 17.73 / 21.22 | 15.02 / 17.59 | 1.20 / 1.23 |
+| QQ 9.5.0 | Mac JVM | 6.78 / 7.35 | 6.92 / 7.49 | 14.00 / 14.55 | 19.09 / 22.63 | 2.73 / 2.83 |
+| Douyin 41.7.0 | Mac JVM | 11.60 / 39.24 | 11.40 / 23.99 | 22.69 / 35.54 | 25.31 / 62.03 | 2.98 / 3.27 |
+| Bilibili 9.24.0 | Mac JVM | 6.11 / 6.44 | 6.08 / 6.49 | 11.90 / 12.76 | 14.55 / 17.61 | 2.01 / 2.14 |
+
+Identity, Basic and Full request different manifest fields. Overview
+builds the ZIP index and reads Basic, DEX headers, native library offsets,
+signing indicators, resource locales and the default label. Each operation
+had 7 warmups and 31 samples.
+
+The separate DEX batch checks a class definition, a pool string and
+D8/R8 prefixes across all root DEX files. It uses 3 warmups and 21 samples.
+The batch inflates 183.43 to 454.38 MiB per APK. Its output budget is
+512 MiB. The other workloads use the default byte budgets.
+
+### Repeated Basic reads
+
+Each path reuses its open archive's ZIP index. Disabling the manifest
+cache repeats the decode. A cache hit needs no additional file reads or inflation.
+The hit columns use microseconds. Each cell shows **P50 / P95** after
+7 warmups and 31 samples.
+
+| APK | Pixel uncached ms | Pixel hit µs | Mac uncached ms | Mac hit µs |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat 8.0.81 | 5.33 / 8.78 | 14.89 / 30.84 | 7.60 / 7.89 | 3.50 / 10.46 |
+| QQ 9.5.0 | 3.91 / 6.17 | 7.97 / 23.76 | 5.59 / 6.03 | 6.62 / 12.04 |
+| Douyin 41.7.0 | 6.38 / 10.77 | 10.42 / 17.33 | 9.60 / 27.31 | 5.42 / 15.67 |
+| Bilibili 9.24.0 | 3.67 / 7.88 | 6.39 / 29.34 | 5.36 / 5.55 | 2.46 / 10.00 |
+
+See the [benchmark method and ZIP comparison](benchmarks/market/README.md)
+for input hashes, verification and commands. The [full results](benchmarks/market/results.csv)
+include allocations, sampled heap growth and byte counts. The
+[R8 comparison](benchmarks/README.md#r8-size-for-the-same-consumer) measures
+release code size separately.
 
 ## Scope
 

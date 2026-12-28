@@ -1,4 +1,9 @@
-# Compare readers on Android
+# Parser benchmarks
+
+See [large APK benchmarks](market/README.md) for the Pixel 9a and desktop
+JVM runs, input hashes, byte counters and reproducible commands.
+
+## Compare readers on Android
 
 Use a separate verification checkout of kapk with a JDK 17 toolchain, a
 connected Android device and a local LibChecker checkout. The comparison
@@ -174,14 +179,15 @@ Java entry points. Values are bytes for the whole sample consumer.
 | Reachable code | P13 raw DEX | Current raw DEX | P13 zlib-9 | Current zlib-9 | Compressed change |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Dependencies only | 52,944 | 52,944 | 28,481 | 28,481 | 0 |
-| Basic manifest | 208,944 | 216,668 | 111,895 | 116,039 | +4,144 |
-| DEX view | 254,904 | 258,896 | 136,002 | 138,600 | +2,598 |
-| Typed instructions | 281,620 | 285,692 | 150,841 | 153,005 | +2,164 |
-| Reference IDs | 275,940 | 280,020 | 148,609 | 150,808 | +2,199 |
-| Batch scan | 306,956 | 310,984 | 165,081 | 167,612 | +2,531 |
-| Batch with caller index | 316,344 | 320,236 | 170,502 | 172,821 | +2,319 |
-| Class stream | 281,056 | 289,048 | 152,126 | 156,247 | +4,121 |
+| Basic manifest | 208,944 | 217,344 | 111,895 | 116,468 | +4,573 |
+| DEX view | 254,904 | 259,576 | 136,002 | 139,047 | +3,045 |
+| Typed instructions | 281,620 | 286,292 | 150,841 | 153,527 | +2,686 |
+| Reference IDs | 275,940 | 280,636 | 148,609 | 151,186 | +2,577 |
+| Batch scan | 306,956 | 311,700 | 165,081 | 168,123 | +3,042 |
+| Batch with caller index | 316,344 | 320,988 | 170,502 | 173,138 | +2,636 |
+| Class stream | 281,056 | 289,808 | 152,126 | 156,815 | +4,689 |
 
-The P13 baseline is `db14950`. The extra code includes bounded manifest
-caching and projection. R8 removes unused public APIs in these profiles.
+The P13 baseline is `db14950`. The current build is `c22610f`.
+The extra code includes bounded manifest caching and projection.
+R8 removes unused public APIs in these profiles.
 A consumer that calls more entry points will retain different code.

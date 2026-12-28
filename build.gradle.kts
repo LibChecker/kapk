@@ -9,6 +9,8 @@ plugins {
 
 group = "io.github.libchecker"
 
+val marketBenchmark = providers.gradleProperty("kapk.marketBenchmark").orNull
+
 kotlin {
     jvmToolchain(17)
     android {
@@ -67,6 +69,11 @@ kotlin {
     val checkBundle = providers.gradleProperty("kapk.bundleCheck").isPresent
     sourceSets {
         if (checkBundle) jvmTest { kotlin.srcDir("benchmarks/bundle") }
+        if (marketBenchmark != null) {
+            named("javaTest") { kotlin.srcDir("benchmarks/market/shared") }
+            jvmTest { kotlin.srcDir("benchmarks/market/jvm") }
+            named("androidDeviceTest") { kotlin.srcDir("benchmarks/market/android") }
+        }
         jsMain.dependencies { npmDev("webpack", "5.111.1") }
         webMain.dependencies { api("org.jetbrains.kotlinx:kotlinx-browser:0.6.1") }
         commonMain.dependencies {
@@ -102,6 +109,15 @@ kotlin {
                 }
             }
         }
+    }
+}
+
+if (marketBenchmark != null) {
+    tasks.named<Test>("jvmTest") {
+        maxHeapSize = "1g"
+        testLogging.showStandardStreams = true
+        systemProperty("kapk.marketBenchmark", marketBenchmark)
+        systemProperty("kapk.marketInputs", layout.buildDirectory.dir("market-benchmark/inputs").get().asFile.path)
     }
 }
 
