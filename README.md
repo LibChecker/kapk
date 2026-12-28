@@ -215,6 +215,31 @@ Both readers use paged access for stored entries. A random-access query
 on a deflated entry needs space for its uncompressed contents. Set
 `ApkOptions.maxBufferBytes` to control that allocation.
 
+### Read selected DEX values
+
+Open one `DexView` when several queries need the same DEX. The view
+shares decoded strings and prototypes. It borrows the APK or the bytes
+passed to `Dex.open(bytes)`. Use a separate view for each concurrent reader.
+
+```kotlin
+apk.openDex("classes.dex").getOrThrow().use { dex ->
+    val markers = dex.stringsWithPrefix("~~R8", maxChars = 16384).getOrThrow()
+    val versions = dex.annotations(
+        DexAnnotationQuery(types = setOf("Lkotlin/Metadata;"), elements = setOf("mv"))
+    ).getOrThrow()
+    for (annotation in versions) {
+        val mv = annotation.elements["mv"] as? DexValue.ArrayValue ?: continue
+        println(annotation.owner to mv.values)
+    }
+}
+```
+
+Prefix queries use the sorted string table. An oversized match is skipped
+without decoding its suffix. A string in the table need not appear in code.
+The default annotation site is the class. Use `DexAnnotationQuery.sites` to
+include fields, methods, or parameters. Unselected element values are skipped
+within the same depth and work limits.
+
 ## How a query works
 
 To read a package name in a browser, kapk reads the end of the selected

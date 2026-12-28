@@ -11,6 +11,10 @@ targets.
 - Run `./gradlew jvmTest macosArm64Test jsBrowserTest wasmJsBrowserTest testAndroidHostTest`
   for host tests and headless Chrome. Run `ANDROID_SERIAL="$serial" ./gradlew connectedAndroidDeviceTest`
   with the selected device serial for Android instrumentation.
+- If Kotlin 2.5 reports that FqNames cannot be derived from
+  `DirtyData.dirtyLookupSymbols` after an API change, rerun just the failed
+  compilation tasks once with `-Pkotlin.incremental=false --no-build-cache`.
+  Then repeat the full checks with normal settings.
 - Keep shared fixtures in `commonTest`. The `local` source sets cover Android,
   JVM, and Kotlin/Native. The `java` subgroup covers Android and JVM. Keep
   iOS, macOS, and Linux file adapters in `nativeMain`. The `web` source sets
@@ -160,6 +164,15 @@ the selected set. Keep generated signed archives under the build directory.
 Bundletool can omit `versionCodeMajor` on configuration APKs. Limit this
 exception to named configuration members of a declared TOC. Explicit
 split sets and XAPK members require equal version codes.
+
+## DEX fixtures
+
+Run `./fixtures/dex.sh` after a JVM build to regenerate the annotated DEX
+with the Gradle-cached Kotlin compiler and D8. Check
+`build/fixtures/dex/annotations.txt` against the assertions. The fixture
+includes real Kotlin metadata, Java annotations, and strings that have no
+method-body references. Keep version inference and marker interpretation
+in the consumer.
 
 ## Platform checks
 

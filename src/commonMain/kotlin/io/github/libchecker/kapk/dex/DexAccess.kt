@@ -1,0 +1,171 @@
+package io.github.libchecker.kapk.dex
+
+import io.github.libchecker.kapk.DexField
+import io.github.libchecker.kapk.DexHeader
+import io.github.libchecker.kapk.DexIndex
+import io.github.libchecker.kapk.DexLimits
+import io.github.libchecker.kapk.DexMethod
+import io.github.libchecker.kapk.DexQuery
+import io.github.libchecker.kapk.binary.checkedInt
+import io.github.libchecker.kapk.io.BinaryReader
+import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.Limit
+import io.github.libchecker.kapk.io.checkRange
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+/** Query-local state. The direct-mapped cache never scales with a file's string count. */
+internal class DexAccess(val file: DexReader, val header: DexHeader, val limits: DexLimits) {
+    private val cache = arrayOfNulls<String>(1024)
+    private val indices = IntArray(cache.size) { -1 }
+    private val prototypes = mutableMapOf<Int, Pair<List<String>, String>>()
+    private var charsLeft = limits.maxStringChars
+    private var recordsLeft = limits.maxRecords
+    private val input = file.input
+
+    private val mapCounts = mutableMapOf<Int, Int>()
+
+    suspend fun mapCount(type: Int, width: Int): Int {
+        mapCounts[type]?.let { return it }
+        val map = file.mapOffset
+        data(map, 4, 4)
+        val count = input.read(map, 4).readU32Le().checkedInt()
+        data(map + 4, 12L * count)
+        charge(count)
+        repeat(count) { i ->
+            if (i % 256 == 0) currentCoroutineContext().ensureActive()
+            val item = input.read(map + 4 + 12L * i, 12)
+            if (item.readU16Le() != type) return@repeat
+            item.skip(2)
+            val size = item.readU32Le().checkedInt()
+            checkRange(file.size, item.readU32Le(), size.toLong() * width)
+            mapCounts[type] = size
+            return size
+        }
+        return 0
+    }
+
+    fun charge(n: Int = 1) {
+        require(n >= 0)
+        if (n > recordsLeft) throw BudgetExceeded(Limit.ENTRIES)
+        recordsLeft -= n
+    }
+
+    fun data(offset: Long, length: Long, alignment: Int = 1) {
+        require(offset >= file.dataStart && offset % alignment == 0L) { "Invalid DEX data offset" }
+        checkRange(file.size, offset, length)
+    }
+
+    suspend fun string(index: Int, maxChars: Int, prefix: Boolean): String? {
+        require(maxChars >= 0)
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val slot = index and (cache.size - 1)
+        if (index >= 0 && indices[slot] == index) {
+            val cached = checkNotNull(cache[slot])
+            return if (prefix) cached.take(maxChars) else cached.takeIf { it.length <= maxChars }
+        }
+        val offset = input.read(file.strings.at(index), 4).readU32Le()
+        data(offset, 2)
+        val length = input.read(offset, minOf(5L, file.size - offset).toInt())
+        val chars = length.uleb()
+        val body = offset + length.position
+        require(chars < file.size - body) { "Impossible DEX string length" }
+        if (!prefix && chars > maxChars) return null
+        val n = minOf(chars, maxChars)
+        if (n > charsLeft || n > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
+        charsLeft -= n
+        val encoded = input.read(body, minOf(file.size - body, 3L * n + 1).toInt())
+        val result = CharArray(n) { i ->
+            if (i % 4096 == 0) context.ensureActive()
+            encoded.mutfChar()
+        }.concatToString()
+        if (n == chars) {
+            require(encoded.readU8() == 0) { "Unterminated DEX string" }
+            if (n <= 256) {
+                cache[slot] = result
+                indices[slot] = index
+            }
+        }
+        return result
+    }
+
+    suspend fun text(index: Int): String = checkNotNull(string(index, Int.MAX_VALUE, false))
+
+    /** DEX string IDs are sorted by UTF-16 code units. Never read a long nonmatching suffix. */
+    suspend fun lowerBound(prefix: String): Int {
+        var low = 0
+        var high = header.strings
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (string(mid, prefix.length, true)!! < prefix) low = mid + 1 else high = mid
+        }
+        return low
+    }
+
+    suspend fun findString(value: String): Int? {
+        val index = lowerBound(value)
+        if (index == header.strings) return null
+        return index.takeIf { string(it, value.length, false) == value }
+    }
+
+    suspend fun type(index: Int) = text(input.read(file.types.at(index), 4).readU32Le().checkedInt())
+
+    suspend fun classDef(index: Int): BinaryReader = input.read(file.classes.at(index), 32)
+
+    suspend fun prototype(index: Int): Pair<List<String>, String> {
+        prototypes[index]?.let { return it }
+        val proto = input.read(file.protos.at(index), 12)
+        file.strings.at(proto.readU32Le().checkedInt())
+        val result = type(proto.readU32Le().checkedInt())
+        val params = proto.readU32Le()
+        val arguments = mutableListOf<String>()
+        if (params != 0L) {
+            data(params, 4, 4)
+            val count = input.read(params, 4).readU32Le().checkedInt()
+            require(count <= 65535)
+            charge(count)
+            val list = input.read(params + 4, 2 * count)
+            val context = currentCoroutineContext()
+            repeat(count) {
+                if (it % 256 == 0) context.ensureActive()
+                arguments += type(list.readU16Le())
+            }
+        }
+        return (arguments to result).also { prototypes[index] = it }
+    }
+
+    suspend fun method(index: Int): DexMethod {
+        val record = input.read(file.methods.at(index), 8)
+        val owner = type(record.readU16Le())
+        val (parameters, result) = prototype(record.readU16Le())
+        return DexMethod(owner, text(record.readU32Le().checkedInt()), parameters, result)
+    }
+
+    suspend fun field(index: Int): DexField {
+        val record = input.read(file.fields.at(index), 8)
+        val owner = type(record.readU16Le())
+        val type = type(record.readU16Le())
+        return DexField(owner, text(record.readU32Le().checkedInt()), type)
+    }
+
+    suspend fun index(query: DexQuery): DexIndex {
+        val context = currentCoroutineContext()
+        suspend fun <T> records(include: Boolean, section: DexReader.Section, read: suspend (Int) -> T): List<T>? {
+            if (!include) return null
+            charge(section.count)
+            return List(section.count) {
+                if (it % 256 == 0) context.ensureActive()
+                read(it)
+            }
+        }
+        return DexIndex(
+            header,
+            records(query.classes, file.classes) { type(classDef(it).readU32Le().checkedInt()) },
+            records(query.types, file.types, ::type),
+            records(query.methods, file.methods, ::method),
+            records(query.fields, file.fields, ::field),
+            records(query.strings, file.strings, ::text),
+        )
+    }
+}
