@@ -178,22 +178,22 @@ latency on this compressed entry. Streaming saved about
 
 Run `python3 benchmarks/r8_size.py --dex --scan --overview` after
 `assembleAndroidMain`. R8 9.5.29 targeted API 26 in release mode. The
-prior library is `e23973d` and the current library is `141c168`. Values
+prior library is `981fc2c` and the current library is `e1305c4`. Values
 are bytes for the whole sample consumer, using identical Java entry points.
 
 | Reachable code | Prior raw DEX | Current raw DEX | Prior zlib-9 | Current zlib-9 | Compressed change |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Dependencies only | 52,944 | 52,944 | 28,481 | 28,481 | 0 |
-| Basic manifest | 222,720 | 222,916 | 119,261 | 119,324 | +63 |
-| DEX view | 264,856 | 267,076 | 141,978 | 143,292 | +1,314 |
-| Typed instructions | 291,496 | 293,720 | 156,558 | 157,841 | +1,283 |
-| Reference IDs | 285,856 | 288,096 | 153,794 | 155,296 | +1,502 |
-| Batch scan | 319,952 | 323,220 | 172,406 | 174,255 | +1,849 |
-| Batch with caller index | 329,348 | 332,640 | 177,723 | 179,874 | +2,151 |
-| Class stream | 295,192 | 295,472 | 159,890 | 160,092 | +202 |
-| APK overview | 278,684 | 280,396 | 150,319 | 151,235 | +916 |
+| Basic manifest | 222,916 | 222,920 | 119,324 | 119,332 | +8 |
+| DEX view | 267,076 | 267,068 | 143,292 | 143,286 | -6 |
+| Typed instructions | 293,720 | 293,712 | 157,841 | 157,835 | -6 |
+| Reference IDs | 288,096 | 288,088 | 155,296 | 155,290 | -6 |
+| Batch scan | 323,220 | 323,536 | 174,255 | 174,630 | +375 |
+| Batch with caller index | 332,640 | 332,952 | 179,874 | 180,202 | +328 |
+| Class stream | 295,472 | 305,520 | 160,092 | 165,014 | +4,922 |
+| APK overview | 280,396 | 280,780 | 151,235 | 151,379 | +144 |
 
-The basic reader adds 90,843 compressed bytes over dependencies alone.
-The overview adds 122,754 bytes. The Android artifact excludes the JVM
+The basic reader adds 90,851 compressed bytes over dependencies alone.
+The overview adds 122,898 bytes. The Android artifact excludes the JVM
 read-ahead implementation and browser adapters. A consumer that calls
 more entry points can retain a different set of classes.
