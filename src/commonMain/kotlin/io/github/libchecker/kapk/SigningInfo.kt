@@ -28,6 +28,7 @@ private val schemeIds = mapOf(
 private val magic = "APK Sig Block 42".encodeToByteArray()
 
 /** Reads pair headers immediately before the central directory, skipping signer payloads. */
+@Throws(Exception::class)
 suspend fun ApkArchive.signingInfo(): ParseResult<SigningInfo> = parse { issues ->
     val schemes = mutableSetOf<SignatureScheme>()
     val ids = mutableListOf<Int>()

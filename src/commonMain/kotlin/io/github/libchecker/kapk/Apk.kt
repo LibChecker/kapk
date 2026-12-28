@@ -39,15 +39,20 @@ data class ApkOptions(
 }
 
 object Apk {
+    /** Also available to Swift, where Kotlin default arguments are not exposed. */
+    val defaultOptions = ApkOptions()
+
     /** Borrows the array for the lifetime of the archive. */
-    suspend fun open(bytes: ByteArray, options: ApkOptions = ApkOptions()): ApkArchive =
+    @Throws(Exception::class)
+    suspend fun open(bytes: ByteArray, options: ApkOptions = defaultOptions): ApkArchive =
         openOwned(bytes.source(), options)
 
     /** The caller closes the input. Custom inputs buffer at most maxBufferBytes per compressed range. */
-    suspend fun borrow(input: RandomAccessSource, options: ApkOptions = ApkOptions()): ApkArchive =
+    @Throws(Exception::class)
+    suspend fun borrow(input: RandomAccessSource, options: ApkOptions = defaultOptions): ApkArchive =
         openOwned(BorrowedSource(input, options.maxBufferBytes), options)
 
-    suspend fun inspect(bytes: ByteArray, options: ApkOptions = ApkOptions()): ParseResult<ApkManifest> =
+    suspend fun inspect(bytes: ByteArray, options: ApkOptions = defaultOptions): ParseResult<ApkManifest> =
         try {
             open(bytes, options.copy(selective = true)).use { it.readManifest() }
         } catch (e: ApkException) {
@@ -160,10 +165,12 @@ class ApkArchive internal constructor(
         return Apk.openOwned(child, options, session.budget, depth + 1)
     }
 
+    @Throws(Exception::class)
     suspend fun readEntry(name: String): ParseResult<ByteArray> = parse {
         zip.readBytes(entry(name), options.maxBufferBytes)
     }
 
+    @Throws(Exception::class)
     suspend fun readManifest(query: ManifestQuery = ManifestQuery.Basic): ParseResult<ApkManifest> {
         checkOpen()
         if (query != ManifestQuery.Identity) return decodeManifest(query)

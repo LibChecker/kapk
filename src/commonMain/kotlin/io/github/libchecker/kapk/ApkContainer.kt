@@ -47,6 +47,7 @@ class ApkContainer internal constructor(
     val variants = catalog.map { variant -> ApkVariant(variant.number, variant.members.map { it.path }) }
 
     /** Select one variant. Explicit paths must be declared in that same variant. */
+    @Throws(Exception::class)
     suspend fun openSet(
         device: DeviceSpec? = null,
         variant: Int? = null,
@@ -112,6 +113,7 @@ class ApkContainer internal constructor(
     }
 }
 
+@Throws(Exception::class)
 suspend fun ApkArchive.container(): ParseResult<ApkContainer> = parse {
     checkOpen()
     val index = zip.index()

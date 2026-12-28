@@ -47,9 +47,11 @@ class ApkResources internal constructor(private val archive: ApkArchive) {
     }
 
     /** Locale tags declared by nonempty type chunks, without Android fallback. */
+    @Throws(Exception::class)
     suspend fun locales(): ParseResult<Set<String>> = parse { lock.withLock { table().locales() } }
 
     /** All configurations for this ID. No other resource values are decoded. */
+    @Throws(Exception::class)
     suspend fun values(id: Int): ParseResult<List<ResourceValue>> = parse {
         lock.withLock { table().values(id) }
     }
@@ -59,11 +61,13 @@ class ApkResources internal constructor(private val archive: ApkArchive) {
     }
 
     /** Follows aliases through exact locale and unqualified configurations only. */
+    @Throws(Exception::class)
     suspend fun resolve(id: Int, locale: String? = null, fallback: Boolean = true): ParseResult<ResourceValue?> =
         parse { issues ->
             resolveReferences(id, locale, fallback, issues, ::matching)
         }
 
+    @Throws(Exception::class)
     suspend fun resolveString(id: Int, locale: String? = null, fallback: Boolean = true): ParseResult<String?> =
         when (val result = resolve(id, locale, fallback)) {
             is ParseResult.Complete -> ParseResult.Complete(result.value?.value?.text)

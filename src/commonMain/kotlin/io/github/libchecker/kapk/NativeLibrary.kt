@@ -37,6 +37,7 @@ internal suspend fun ApkArchive.matchingEntries(test: (ZipEntry) -> Boolean): Li
     }
 }
 
+@Throws(Exception::class)
 suspend fun ApkArchive.nativeLibraries(): ParseResult<List<NativeLibrary>> = parse { issues ->
     val libraries = mutableListOf<NativeLibrary>()
     for (entry in matchingEntries { it.libraryPath() != null }) {

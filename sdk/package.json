@@ -1,0 +1,16 @@
+{
+  "name": "@libchecker/kapk",
+  "version": "0.0.0-dev",
+  "private": true,
+  "description": "Read APK files and split archives in the browser",
+  "type": "module",
+  "main": "./kapk.mjs",
+  "types": "./kapk.d.mts",
+  "exports": {
+    ".": {
+      "types": "./kapk.d.mts",
+      "import": "./kapk.mjs"
+    }
+  },
+  "files": ["kapk.mjs", "kapk.d.mts", "NOTICE", "THIRD_PARTY_LICENSE.txt"]
+}

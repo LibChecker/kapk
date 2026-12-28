@@ -20,6 +20,7 @@ sealed interface ParseResult<out T> {
     data class Failure(val issue: ParseIssue) : ParseResult<Nothing>
 
     /** Only complete queries can be used where absence is conclusive. */
+    @Throws(Exception::class)
     fun getOrThrow(): T = when (this) {
         is Complete -> value
         is Partial -> throw ApkException(issues.first())

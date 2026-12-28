@@ -1,0 +1,5 @@
+The generated JavaScript bundle includes code from the Kotlin standard library,
+kotlinx.coroutines, kotlinx.atomicfu, kotlinx.serialization and kotlinx.browser.
+Copyright JetBrains s.r.o. and respective authors and contributors.
+These components use the Apache License, Version 2.0 (THIRD_PARTY_LICENSE.txt).
+The bundling step links, tree-shakes, and minifies their generated JavaScript.

@@ -1,6 +1,6 @@
 # Working on kapk
 
-Read [README.md](README.md) for the planned scope. Keep both documents in
+Read [README.md](README.md) for the public API and supported targets. Keep both documents in
 English. Describe features as available only after they work on the stated
 targets.
 
@@ -12,8 +12,9 @@ targets.
   for host tests and headless Chrome. Run `ANDROID_SERIAL="$serial" ./gradlew connectedAndroidDeviceTest`
   with the selected device serial for Android instrumentation.
 - Keep shared fixtures in `commonTest`. The `local` source sets cover Android,
-  JVM, and macOS. The `java` subgroup covers Android and JVM. The `web`
-  source sets cover browser JS and Wasm.
+  JVM, and Kotlin/Native. The `java` subgroup covers Android and JVM. Keep
+  iOS, macOS, and Linux file adapters in `nativeMain`. The `web` source sets
+  cover browser JS and Wasm. Keep npm exports in `jsMain`.
 - When updating Okio, rerun the truncated and empty stream cases. The JVM
   inflater can probe for EOF after a valid stream. Okio Native can treat
   premature input exhaustion as a successful read.
@@ -150,3 +151,21 @@ the selected set. Keep generated signed archives under the build directory.
 Bundletool can omit `versionCodeMajor` on configuration APKs. Limit this
 exception to named configuration members of a declared TOC. Explicit
 split sets and XAPK members require equal version codes.
+
+## Platform checks
+
+- Cross-link Linux tests with `./gradlew linkDebugTestLinuxArm64 linkDebugTestLinuxX64`.
+  Run `./sdk/checks/linux.sh` on a Docker host supporting both architectures.
+  A skipped Linux test task on macOS does not count as execution.
+- Build iOS with `./gradlew assembleKapkReleaseXCFramework linkDebugTestIosArm64`.
+  Run `./gradlew iosSimulatorArm64Test --device "<udid>"` and
+  `./sdk/apple/compile.sh` on macOS. The latter links a Swift consumer
+  against both slices. Run its simulator binary against a generated base APK.
+- Run `./gradlew packJsSdk` and `./sdk/checks/install.sh` after generating
+  fixtures. Pass `build/fixtures/test.apks` to the install script for
+  additional bundletool coverage. The script installs the local tarball
+  offline and checks a strict TypeScript consumer plus the JS runtime.
+- For a browser smoke test, serve `sdk/checks/browser.html` beside the
+  generated `build/sdk/kapk.mjs` on localhost. Choose a generated fixture.
+  The page should display the package and French label without transmitting
+  the file. Keep test APKs outside the served directory.

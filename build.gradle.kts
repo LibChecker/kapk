@@ -1,9 +1,13 @@
 @file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
 
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
+
 plugins {
     kotlin("multiplatform") version "2.5.0"
     id("com.android.kotlin.multiplatform.library") version "9.5.3"
 }
+
+group = "io.github.libchecker"
 
 kotlin {
     jvmToolchain(17)
@@ -21,7 +25,21 @@ kotlin {
     }
     jvm()
     macosArm64()
+    val apple = XCFramework("Kapk")
+    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "Kapk"
+            isStatic = true
+            binaryOption("bundleId", "io.github.libchecker.kapk")
+            apple.add(this)
+        }
+    }
+    linuxArm64()
+    linuxX64()
     js {
+        useEsModules()
+        binaries.library()
+        generateTypeScriptDefinitions()
         browser {
             testTask { useKarma { useChromeHeadless() } }
         }
@@ -39,7 +57,7 @@ kotlin {
                     withJvm()
                     withCompilations { it.target.name == "android" }
                 }
-                withMacosArm64()
+                group("native") { withNative() }
             }
         }
     }
@@ -48,6 +66,7 @@ kotlin {
     val checkBundle = providers.gradleProperty("kapk.bundleCheck").isPresent
     sourceSets {
         if (checkBundle) jvmTest { kotlin.srcDir("benchmarks/bundle") }
+        jsMain.dependencies { npmDev("webpack", "5.111.1") }
         webMain.dependencies { api("org.jetbrains.kotlinx:kotlinx-browser:0.6.1") }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
@@ -79,4 +98,15 @@ kotlin {
             }
         }
     }
+}
+
+tasks.register<Exec>("packJsSdk") {
+    group = "build"
+    description = "Bundle the browser SDK and pack a local npm tarball."
+    dependsOn("jsBrowserProductionLibraryDistribution", "jsProductionLibraryValidateGeneratedByCompilerTypeScript")
+    inputs.dir(layout.buildDirectory.dir("dist/js/productionLibrary"))
+    inputs.files(fileTree("sdk") { exclude("apple/**", "checks/**") })
+    outputs.dir(layout.buildDirectory.dir("sdk"))
+    outputs.file(layout.buildDirectory.file("libchecker-kapk-0.0.0-dev.tgz"))
+    commandLine("node", "sdk/build.mjs")
 }

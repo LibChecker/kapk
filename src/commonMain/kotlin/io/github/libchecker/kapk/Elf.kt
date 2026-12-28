@@ -34,6 +34,7 @@ object Elf {
         parse { ElfReader(bytes.binaryInput(), bytes.size.toLong()).read() }
 }
 
+@Throws(Exception::class)
 suspend fun ApkArchive.elf(path: String): ParseResult<ElfInfo> = parse {
     val entry = entry(path)
     ElfReader(binaryInput(entry), entry.size).read()

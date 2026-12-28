@@ -62,6 +62,7 @@ object Dex {
 private val dexPath = Regex("classes(?:[2-9]|[1-9][0-9]+)?\\.dex")
 
 /** Header-only scan in central directory order. DEX 041 can contain multiple logical dex files. */
+@Throws(Exception::class)
 suspend fun ApkArchive.dexFiles(): ParseResult<List<DexFile>> = parse { issues ->
     val files = mutableListOf<DexFile>()
     val entries = matchingEntries { it.name?.matches(dexPath) == true }
@@ -89,6 +90,7 @@ suspend fun ApkArchive.dexFiles(): ParseResult<List<DexFile>> = parse { issues -
     files
 }
 
+@Throws(Exception::class)
 suspend fun ApkArchive.dexIndex(
     path: String = "classes.dex",
     query: DexQuery = DexQuery(),
@@ -98,6 +100,7 @@ suspend fun ApkArchive.dexIndex(
     DexReader(binaryInput(entry), entry.size).index(headerOffset, query)
 }
 
+@Throws(Exception::class)
 suspend fun ApkSet.dexFiles(): ParseResult<List<DexFile>> = parse { issues ->
     buildList {
         for (member in members) {

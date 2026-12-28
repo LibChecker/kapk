@@ -1,36 +1,72 @@
 # kapk
 
-kapk is a read-only APK parser in development for Kotlin Multiplatform.
-The prototype scans ZIP32 and ZIP64 directories in files and browser blobs.
-It can retain a reusable index, read stored and deflated entries, and
-verify their size and CRC. Nested ranges share input and output limits.
-The binary XML reader emits namespace, element, and text events.
-Manifest queries cover identity, SDK levels, application attributes,
-permissions, features, components, intent filters, and metadata.
+kapk is a read-only APK parser for Kotlin Multiplatform. Read a manifest,
+resolve a resource, inspect a native library, or list DEX declarations
+without installing the APK. A single open archive can serve all of these
+queries with one ZIP32 or ZIP64 index.
+
+[LibChecker](https://github.com/LibChecker/LibChecker) is the first planned
+consumer. The parser runs independently of Android framework services.
 No artifact has been published.
 
-The first planned consumer is [LibChecker](https://github.com/LibChecker/LibChecker).
-The library will also let desktop and web applications inspect APKs without
-an Android runtime.
+## Use a local checkout
+
+In your project's `settings.gradle.kts`, include the kapk checkout.
+
+```kotlin
+includeBuild("../kapk")
+```
+
+Add the dependency to your Kotlin Multiplatform module.
+
+```kotlin
+kotlin {
+    sourceSets {
+        commonMain.dependencies {
+            implementation("io.github.libchecker:kapk")
+        }
+    }
+}
+```
+
+| Platform | Target | Inputs |
+| --- | --- | --- |
+| Android API 26+ and desktop JVM | Android, `jvm` | File path, byte array, custom source |
+| macOS on Apple silicon | `macosArm64` | File path, byte array, custom source |
+| iOS devices and Apple silicon simulators | `iosArm64`, `iosSimulatorArm64` | File path, byte array, custom source |
+| Linux | `linuxArm64`, `linuxX64` | File path, byte array, custom source |
+| Browser | `js`, `wasmJs` | File, Blob, byte array, custom source |
+
+For plain JavaScript or TypeScript, run `./gradlew packJsSdk` with Node.js
+and npm on PATH. The [browser SDK](sdk/README.md) is available as
+`build/sdk/kapk.mjs` or a local npm tarball in `build/`.
+
+For Swift, run `./gradlew assembleKapkReleaseXCFramework` on macOS with
+Xcode. The static framework at `build/XCFrameworks/release/Kapk.xcframework`
+contains ARM64 device and simulator slices. The [Swift example](sdk/apple/Smoke.swift)
+opens a file, reads the manifest, and follows a resource alias.
 
 ## Build and test
 
-The full test suite needs an Apple silicon Mac, a JDK 17 toolchain,
-Android SDK Platform 36, Chrome, and an Android device or
-emulator running API 26 or later. Set `ANDROID_HOME` to the SDK directory
-and select a device from `adb devices`.
+Use a JDK 17 toolchain, Android SDK Platform 36, Chrome, and an Android
+device or emulator running API 26 or later. Set `ANDROID_HOME` to the SDK
+directory and select a device from `adb devices`. The Apple tasks require
+an Apple silicon Mac and Xcode. The iOS tests also need a simulator runtime.
 
 ```sh
 ./gradlew assemble
 ./gradlew jvmTest macosArm64Test jsBrowserTest wasmJsBrowserTest testAndroidHostTest
 ANDROID_SERIAL="<serial>" ./gradlew connectedAndroidDeviceTest
+./gradlew iosSimulatorArm64Test
+./gradlew linkDebugTestLinuxArm64 linkDebugTestLinuxX64
+./sdk/checks/linux.sh
 ```
 
-Replace `<serial>` with the device serial. The two browser tasks run the
-same fixtures in headless Chrome. See [AGENTS.md](AGENTS.md) for the
-source set layout and verification requirements. The optional
-[Android benchmarks](benchmarks/README.md) compare LibChecker and kapk
-on the same files and measure the R8 code size of a sample consumer.
+Replace `<serial>` with the device serial. The browser tasks use headless
+Chrome. The Linux script runs cross-compiled tests in isolated Debian
+containers and needs Docker with ARM64 and x86-64 support. See
+[AGENTS.md](AGENTS.md) for the test fixtures and the optional
+[Android benchmarks](benchmarks/README.md) for reader and R8 comparisons.
 
 ## Read a manifest
 

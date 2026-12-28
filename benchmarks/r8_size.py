@@ -27,11 +27,11 @@ shared = [
     jar("org.jetbrains", "annotations", "23.0.0"),
 ]
 reader = """
-    public static Object open(String path, kotlin.coroutines.Continuation<?> c) {
+    public static Object open(String path, kotlin.coroutines.Continuation<?> c) throws Exception {
         return io.github.libchecker.kapk.LocalApkKt.open(io.github.libchecker.kapk.Apk.INSTANCE,
             path, new io.github.libchecker.kapk.ApkOptions(), (kotlin.coroutines.Continuation)c);
     }
-    public static Object query(io.github.libchecker.kapk.ApkArchive apk, kotlin.coroutines.Continuation<?> c) {
+    public static Object query(io.github.libchecker.kapk.ApkArchive apk, kotlin.coroutines.Continuation<?> c) throws Exception {
         return apk.readManifest(io.github.libchecker.kapk.ManifestQuery.Companion.getBasic(),
             (kotlin.coroutines.Continuation)c);
     }

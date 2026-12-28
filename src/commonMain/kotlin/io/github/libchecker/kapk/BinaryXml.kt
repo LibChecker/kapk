@@ -51,6 +51,7 @@ sealed interface XmlEvent {
 
 /** Reads compiled Android XML. The root element has depth zero. */
 object BinaryXml {
+    @Throws(Exception::class)
     suspend fun visit(
         bytes: ByteArray,
         include: (depth: Int, element: XmlName, attribute: XmlName) -> Boolean = { _, _, _ -> true },

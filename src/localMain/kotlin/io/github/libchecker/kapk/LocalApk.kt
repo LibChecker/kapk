@@ -7,6 +7,7 @@ import okio.Path.Companion.toPath
 internal expect val systemFiles: FileSystem
 
 /** File operations run on the caller's thread. */
+@Throws(Exception::class)
 suspend fun Apk.open(path: String, options: ApkOptions = ApkOptions()): ApkArchive {
     val source = try {
         FileArchiveSource(systemFiles, path.toPath())

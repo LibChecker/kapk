@@ -13,6 +13,7 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
 
     companion object {
         /** The caller retains ownership of every archive, including on validation failure. */
+        @Throws(Exception::class)
         suspend fun borrow(base: ApkArchive, splits: List<ApkArchive> = emptyList()): ParseResult<ApkSet> =
             assemble(base, splits, emptySet())
 
@@ -77,6 +78,7 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
         }
     }
 
+    @Throws(Exception::class)
     suspend fun nativeLibraries(): ParseResult<List<NativeLibrary>> = parse { issues ->
         buildList {
             for (member in members) {
@@ -87,6 +89,7 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
         }
     }
 
+    @Throws(Exception::class)
     suspend fun locales(): ParseResult<Set<String>> = parse { issues ->
         buildSet {
             for (member in members) {
@@ -98,6 +101,7 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
     }
 
     /** Prefer the exact locale across the set before falling back to the default. */
+    @Throws(Exception::class)
     suspend fun resolve(id: Int, locale: String? = null, fallback: Boolean = true): ParseResult<ResourceValue?> =
         parse { issues ->
             resolveReferences(id, locale, fallback, issues) { key, tag ->

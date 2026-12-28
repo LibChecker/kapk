@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>kapk browser check</title>
+<link rel="icon" href="data:,">
+<label>Local APK or APKS <input type="file" accept=".apk,.apks"></label>
+<pre id="result">Choose a fixture to inspect it locally.</pre>
+<script type="module">
+  import { Device, open } from "./kapk.mjs";
+
+  const result = document.querySelector("#result");
+  document.querySelector("input").onchange = async event => {
+    const [file] = event.target.files;
+    if (!file) return;
+    result.textContent = "Reading…";
+    let outer;
+    try {
+      outer = await open(file);
+      const group = file.name.endsWith(".apks")
+        ? await outer.openSet(new Device(35, ["arm64-v8a"], 420, ["fr-CA"]))
+        : null;
+      const apk = group?.base ?? outer;
+      const info = await apk.readManifest(true);
+      const resources = group ?? apk;
+      const label = info.labelId == null ? info.label : await resources.resolveString(info.labelId, "fr");
+      const report = {
+        name: info.packageName,
+        code: info.versionCode,
+        componentCount: info.components.length,
+        entries: (await apk.entries()).length,
+        manifestBytes: (await apk.readEntry("AndroidManifest.xml")).length,
+        label,
+        members: group?.paths,
+        classes: (await apk.dexFiles()).map(dex => dex.classes),
+      };
+      result.textContent = JSON.stringify(report, null, 2);
+    } catch (error) {
+      result.textContent = String(error);
+    } finally {
+      outer?.close();
+    }
+  };
+</script>
+</html>

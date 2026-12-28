@@ -1,0 +1,13 @@
+#!/bin/sh
+# The Gradle wrapper cross-links both Linux tests. Mount only the test executable.
+set -eu
+for pair in linuxArm64:arm64 linuxX64:amd64; do
+    target=${pair%:*}
+    arch=${pair#*:}
+    binary="$PWD/build/bin/$target/debugTest/test.kexe"
+    test -f "$binary"
+    echo "Running $target"
+    docker run --rm --platform "linux/$arch" --network none --read-only \
+        --tmpfs /tmp:rw,noexec,nosuid,size=128m -v "$binary:/kapk-test:ro" \
+        debian:bookworm-slim /kapk-test
+done
