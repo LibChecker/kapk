@@ -1,0 +1,232 @@
+package io.github.libchecker.kapk.zip
+
+import io.github.libchecker.kapk.io.ArchiveSource
+import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.Limit
+import io.github.libchecker.kapk.io.ReadBudget
+import io.github.libchecker.kapk.io.ReadSession
+import io.github.libchecker.kapk.io.withFixture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+private suspend fun withZip(bytes: ByteArray, test: suspend (ZipArchive) -> Unit) {
+    withFixture(bytes) { source ->
+        ReadSession(source, ReadBudget(4_000_000, 1024, maxWindowBytes = 53), pageSize = 31).use {
+            test(ZipArchive.open(it.root))
+        }
+    }
+}
+
+private suspend fun ZipArchive.text(entry: ZipEntry): String {
+    val bytes = mutableListOf<Byte>()
+    readTo(entry) { bytes.addAll(it.toList()) }
+    return bytes.toByteArray().decodeToString()
+}
+
+class ZipArchiveTest {
+    private val manifest = "AndroidManifest.xml".encodeToByteArray()
+    private val dex = "classes.dex".encodeToByteArray()
+
+    @Test
+    fun selectiveAndIndexedReadsPreserveDirectoryOrderAndOffsets() = runTest {
+        val fixture = ZipFixture(Member(manifest), Member(dex, method = 8, flags = 8))
+        withZip(fixture.bytes) { zip ->
+            assertEquals(fixture.central.toLong(), zip.directory.offset)
+            val selected = zip.select { it.name == "classes.dex" }.single()
+            assertEquals("hello", zip.text(selected))
+            val index = zip.index()
+            assertEquals(listOf("AndroidManifest.xml", "classes.dex"), index.entries.map { it.name })
+            val stored = index.find("AndroidManifest.xml")!!
+            assertEquals((30 + manifest.size + 5).toLong(), zip.dataOffset(stored))
+            assertEquals("hello", zip.text(stored))
+            assertSame(index.entries.last(), zip.select { it.method == 8 }.single())
+            assertNull(index.find("missing"))
+        }
+    }
+
+    @Test
+    fun indexIsBuiltOnceAndSurvivesPageEviction() = runTest {
+        val fixture = ZipFixture(Member(dex), Member(manifest))
+        withFixture(fixture.bytes) { source ->
+            val budget = ReadBudget(10000, 0)
+            ReadSession(source, budget, pageSize = 23, maxPages = 1).use {
+                val zip = ZipArchive.open(it.root)
+                val indices = List(8) { async { zip.index() } }.awaitAll()
+                indices.forEach { index -> assertSame(indices.first(), index) }
+                val left = budget.inputLeft
+                assertEquals(2, zip.select { true }.size)
+                assertSame(indices.first(), zip.index())
+                assertEquals(left, budget.inputLeft)
+            }
+        }
+    }
+
+    @Test
+    fun duplicateNamesRemainDistinctAndExactLookupIsAmbiguous() = runTest {
+        withZip(ZipFixture(Member(manifest), Member(manifest)).bytes) { zip ->
+            val index = zip.index()
+            assertFailsWith<AmbiguousEntry> { index.find("AndroidManifest.xml") }
+            assertEquals(listOf(0, 1), index.entries.map { it.ordinal })
+            assertTrue(zip.dataOffset(index.entries[0]) < zip.dataOffset(index.entries[1]))
+            index.entries.first().rawName().fill(0)
+            assertEquals("hello", zip.text(index.entries.first()))
+        }
+    }
+
+    @Test
+    fun zip64SizesOffsetsAndUnsignedDescriptor() = runTest {
+        val fixture = ZipFixture(
+            Member(manifest, wide = true), Member(dex, offsetOnly = true),
+            Member("x".encodeToByteArray(), 8, 8, wide = true, signedDescriptor = false),
+            zip64 = true,
+        )
+        withZip(fixture.bytes.patch(fixture.end + 16, fixture.central.toLong())) { zip ->
+            assertTrue(zip.directory.zip64)
+            assertEquals(3, zip.index().entries.size)
+            for (entry in zip.index().entries) assertEquals("hello", zip.text(entry))
+        }
+    }
+
+    @Test
+    fun zip64SupportsOffsetsBeyondFourGiBWithoutAllocatingThePrefix() = runTest {
+        val prefix = 0x100000009L
+        val fixture = ZipFixture(Member(dex, offsetOnly = true), zip64 = true, prefix = prefix)
+        withFixture(fixture.bytes) { input ->
+            val sparse = object : ArchiveSource by input {
+                override val size = prefix + input.size
+                override suspend fun readAt(offset: Long, count: Int): ByteArray {
+                    val zeros = (prefix - offset).coerceIn(0L, count.toLong()).toInt()
+                    if (zeros == count) return ByteArray(count)
+                    return ByteArray(zeros) + input.readAt(offset + zeros - prefix, count - zeros)
+                }
+            }
+            ReadSession(sparse, ReadBudget(200000, 0)).use {
+                val zip = ZipArchive.open(it.root)
+                val entry = zip.index().entries.single()
+                assertEquals(prefix, entry.localHeaderOffset)
+                assertEquals("hello", zip.text(entry))
+            }
+        }
+    }
+
+    @Test
+    fun rejectsZip64ExtraThatWouldConsumeTheNextField() = runTest {
+        val fixture = ZipFixture(Member(dex, offsetOnly = true, extra = ByteArray(8)), zip64 = true)
+        withZip(fixture.bytes.patch(fixture.central + 46 + dex.size + 2, 4, 2)) { zip ->
+            assertFailsWith<IllegalArgumentException> { zip.index() }
+        }
+    }
+
+    @Test
+    fun findsEndBeforeMaximumCommentAndIgnoresFalseSignature() = runTest {
+        val comment = ByteArray(65535).patch(65535 - 22, 0x06054b50)
+        val fixture = ZipFixture(Member(dex), comment = comment)
+        withFixture(fixture.bytes) { input ->
+            ReadSession(input, ReadBudget(200000, 0)).use {
+                assertEquals("classes.dex", ZipArchive.open(it.root).index().entries.single().name)
+            }
+        }
+        withZip(ZipFixture().bytes) { assertTrue(it.index().entries.isEmpty()) }
+    }
+
+    @Test
+    fun rejectsBadLocatorTruncationAndMultiDiskMetadata() = runTest {
+        val f = ZipFixture(Member(dex), zip64 = true)
+        for (broken in listOf(
+            f.bytes.patch(f.end - 12, (f.end64 + 1).toLong(), 8),
+            f.bytes.patch(f.end64 + 4, 45, 8),
+            f.bytes.patch(f.end64 + 48, -1, 8),
+            f.bytes.patch(f.end - 4, 2),
+            f.bytes.copyOf(f.end + 21),
+        )) {
+            assertFailsWith<IllegalArgumentException> { withZip(broken) { it.index() } }
+        }
+    }
+
+    @Test
+    fun malformedSecondRecordDoesNotPublishPartialResults() = runTest {
+        val f = ZipFixture(Member(dex), Member(manifest))
+        withZip(f.bytes.patch(f.central + 46 + dex.size + 1, 0)) { zip ->
+            repeat(2) { assertFailsWith<IllegalArgumentException> { zip.index() } }
+            assertFailsWith<IllegalArgumentException> { zip.select { it.ordinal == 0 } }
+        }
+    }
+
+    @Test
+    fun rejectsMismatchedLocalDataAndCorruptBodies() = runTest {
+        val f = ZipFixture(Member(dex))
+        for (broken in listOf(f.bytes.patch(30, 0), f.bytes.patch(18, 99), f.bytes.patch(f.central - 4, 0))) {
+            withZip(broken) { zip ->
+                val entry = zip.index().entries.single()
+                assertFailsWith<IllegalArgumentException> { zip.text(entry) }
+            }
+        }
+    }
+
+    @Test
+    fun enforcesLimitsAndRejectsUnsupportedReads() = runTest {
+        val f = ZipFixture(Member(dex, method = 12), Member(manifest, flags = 1))
+        withFixture(f.bytes) { source ->
+            ReadSession(source, ReadBudget(10000, 0)).use {
+                val root = it.root
+                assertEquals(Limit.ENTRIES, assertFailsWith<BudgetExceeded> {
+                    ZipArchive.open(root, maxEntries = 1)
+                }.limit)
+                assertEquals(Limit.NAMES, assertFailsWith<BudgetExceeded> {
+                    ZipArchive.open(root, maxNameBytes = dex.size.toLong()).index()
+                }.limit)
+                val zip = ZipArchive.open(root)
+                for (entry in zip.index().entries) {
+                    assertFailsWith<UnsupportedOperationException> { zip.text(entry) }
+                    assertFailsWith<IllegalArgumentException> { ZipArchive.open(root).dataOffset(entry) }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun verifiesUnicodePathChecksumAndKeepsRawNames() = runTest {
+        val unicode = "assets/π".encodeToByteArray()
+        val extra = u16(0x7075) + u16(5 + unicode.size) + byteArrayOf(1) +
+            u32(0x3610a686) + unicode
+        val raw = "hello".encodeToByteArray()
+        withZip(ZipFixture(Member(raw, extra = extra), Member(dex, extra = extra)).bytes) { zip ->
+            val index = zip.index()
+            assertContentEquals(raw, index.find("assets/π")!!.rawName())
+            assertEquals(1, index.find("classes.dex")!!.ordinal)
+        }
+    }
+
+    @Test
+    fun checksStoredDescriptorAndLimitsMaterialization() = runTest {
+        val f = ZipFixture(Member(dex, flags = 8))
+        withZip(f.bytes) { zip ->
+            val entry = zip.index().entries.single()
+            assertEquals(5L, zip.storedSource(entry).size)
+            assertFailsWith<BudgetExceeded> { zip.readBytes(entry, 4) }
+            assertEquals("hello", zip.readBytes(entry, 5).decodeToString())
+        }
+        withZip(f.bytes.patch(f.central - 4, 7)) { zip ->
+            assertFailsWith<IllegalArgumentException> { zip.dataOffset(zip.index().entries.single()) }
+        }
+    }
+
+    @Test
+    fun scanCancellationPropagatesAndRetryBuildsACompleteIndex() = runTest {
+        withZip(ZipFixture(Member(dex), Member(manifest)).bytes) { zip ->
+            assertFailsWith<CancellationException> {
+                zip.select { throw CancellationException("stop") }
+            }
+            assertEquals(2, zip.index().entries.size)
+        }
+    }
+}

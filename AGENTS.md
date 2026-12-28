@@ -114,3 +114,12 @@ targets.
   memory, and release size changes against a named baseline.
 - Report commands, results, and skipped targets with reasons. Keep temporary
   measurements and machine-specific paths out of project documentation.
+
+## ZIP queries
+
+- Use `ZipArchive.select` for a single scan. Use `index()` for repeated
+  lookups. Keep directory order and raw names. A duplicate name makes
+  `find` ambiguous even when one entry looks valid.
+- The local header determines the data offset. `storedSource` grants
+  bounded random access without a CRC guarantee. Only a successful full
+  `readTo` or `readBytes` checks the entry size and CRC.

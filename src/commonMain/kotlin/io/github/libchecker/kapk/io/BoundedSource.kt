@@ -5,6 +5,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 
 internal interface BoundedSource {
+    val maxWindowBytes: Int
     val size: Long
     fun slice(offset: Long, length: Long): BoundedSource
     suspend fun window(offset: Long, count: Int): BinaryReader
@@ -37,6 +38,8 @@ internal class ReadSession(
         override val size: Long,
         private val depth: Int,
     ) : BoundedSource {
+        override val maxWindowBytes get() = budget.maxWindowBytes
+
         override fun slice(offset: Long, length: Long): BoundedSource {
             check(!closed)
             checkRange(size, offset, length)

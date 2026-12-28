@@ -1,0 +1,174 @@
+package io.github.libchecker.kapk.zip
+
+import io.github.libchecker.kapk.io.BoundedSource
+import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.Limit
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+internal class AmbiguousEntry(name: String) : Exception("Duplicate ZIP entry: $name")
+
+internal class EntryIndex(
+    val entries: List<ZipEntry>,
+    private val byName: Map<String, Int>,
+) {
+    fun find(name: String): ZipEntry? {
+        val ordinal = byName[name] ?: return null
+        if (ordinal < 0) throw AmbiguousEntry(name)
+        return entries[ordinal]
+    }
+}
+
+/** Borrows the read session. The caller keeps it open for all queries. */
+internal class ZipArchive private constructor(
+    private val source: BoundedSource,
+    val directory: ZipDirectory,
+    private val maxNameBytes: Long,
+) {
+    private val owner = Any()
+    private val lock = Mutex()
+    private var complete: EntryIndex? = null
+
+    companion object {
+        suspend fun open(
+            source: BoundedSource,
+            maxEntries: Int = 250_000,
+            maxNameBytes: Long = 16L * 1024 * 1024,
+        ): ZipArchive {
+            require(maxEntries >= 0 && maxNameBytes >= 0)
+            val directory = source.readDirectory()
+            if (directory.count > maxEntries) throw BudgetExceeded(Limit.ENTRIES)
+            return ZipArchive(source, directory, maxNameBytes)
+        }
+    }
+
+    suspend fun index(): EntryIndex = lock.withLock {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        complete?.let { return it }
+        val names = mutableMapOf<String, Int>()
+        val entries = buildList {
+            directory.scan(source, owner, maxNameBytes) { entry ->
+                add(entry)
+                val name = entry.name
+                if (name != null && names.put(name, entry.ordinal) != null) names[name] = -1
+            }
+        }
+        val index = EntryIndex(entries, names)
+        context.ensureActive()
+        complete = index
+        index
+    }
+
+    /** Scan without retaining unrelated entries. A failed scan never publishes a partial index. */
+    suspend fun select(include: (ZipEntry) -> Boolean): List<ZipEntry> {
+        val cached = lock.withLock { complete }
+        val context = currentCoroutineContext()
+        val selected = mutableListOf<ZipEntry>()
+        val visit: (ZipEntry) -> Unit = {
+            context.ensureActive()
+            if (include(it)) selected.add(it)
+        }
+        if (cached == null) directory.scan(source, owner, maxNameBytes, visit)
+        else cached.entries.forEach(visit)
+        context.ensureActive()
+        return selected
+    }
+
+    suspend fun dataOffset(entry: ZipEntry): Long {
+        require(entry.owner === owner) { "Foreign ZIP entry" }
+        val at = entry.localHeaderOffset
+        val header = source.field(at, 30)
+        require(header.readU32Le() == 0x04034b50L) { "Invalid local header" }
+        header.skip(2)
+        require(header.readU16Le() == entry.flags && header.readU16Le() == entry.method)
+        header.skip(4)
+        val crc = header.readU32Le()
+        val compressed = header.readU32Le()
+        val plain = header.readU32Le()
+        val nameLength = header.readU16Le()
+        val extraLength = header.readU16Le()
+        val start = at + 30
+        require(nameLength + extraLength <= directory.offset - start)
+        val offset = start + nameLength + extraLength
+        require(entry.compressedSize <= directory.offset - offset)
+        require(entry.matches(source.field(start, nameLength).readBytes(nameLength)))
+        if (entry.flags and 8 == 0) {
+            require(crc == entry.crc32)
+            if (plain == MAX32 || compressed == MAX32) {
+                val extra = ExtraFields(source.field(start + nameLength, extraLength))
+                require(extra.expand(plain) == entry.size && extra.expand(compressed) == entry.compressedSize)
+            } else {
+                require(plain == entry.size && compressed == entry.compressedSize)
+            }
+        } else {
+            checkDescriptor(entry, offset + entry.compressedSize, plain == MAX32 || compressed == MAX32)
+        }
+        return offset
+    }
+
+    private suspend fun checkDescriptor(entry: ZipEntry, at: Long, local64: Boolean) {
+        val wide = entry.wideDescriptor || local64
+        val length = if (wide) 20 else 12
+        val available = directory.offset - at
+        require(available >= length)
+        val data = source.field(at, minOf(available, length + 4L).toInt())
+        fun matches(): Boolean {
+            if (data.remaining < length || data.readU32Le() != entry.crc32) return false
+            fun size() = if (wide) data.readU64Le() else data.readU32Le().toULong()
+            return size() == entry.compressedSize.toULong() && size() == entry.size.toULong()
+        }
+        if (matches()) return
+        data.seek(0)
+        require(data.readU32Le() == 0x08074b50L && matches()) { "Invalid data descriptor" }
+    }
+
+    /** Random access for stored entries. A slice alone does not certify the CRC. */
+    suspend fun storedSource(entry: ZipEntry): BoundedSource {
+        require(entry.method == 0 && entry.compressedSize == entry.size)
+        if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
+        return source.slice(dataOffset(entry), entry.size)
+    }
+
+    suspend fun readBytes(entry: ZipEntry, limit: Int): ByteArray {
+        require(entry.owner === owner && limit >= 0)
+        if (entry.size > limit) throw BudgetExceeded(Limit.WINDOW)
+        val result = ByteArray(entry.size.toInt())
+        var cursor = 0
+        readTo(entry) {
+            it.copyInto(result, cursor)
+            cursor += it.size
+        }
+        return result
+    }
+
+    /** Verify size and CRC only after all output has been consumed successfully. */
+    suspend fun readTo(entry: ZipEntry, emit: suspend (ByteArray) -> Unit) {
+        require(entry.owner === owner)
+        if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
+        if (entry.method != 0 && entry.method != 8) {
+            throw UnsupportedOperationException("ZIP compression method ${entry.method}")
+        }
+        val crc = Crc32()
+        var delivered = 0L
+        suspend fun consume(bytes: ByteArray) {
+            require(bytes.size <= entry.size - delivered) { "ZIP entry exceeds declared size" }
+            delivered += bytes.size
+            crc.update(bytes)
+            emit(bytes)
+        }
+        if (entry.method == 0) {
+            val data = storedSource(entry)
+            while (delivered < entry.size) {
+                val n = minOf(entry.size - delivered, data.maxWindowBytes.toLong()).toInt()
+                consume(data.window(delivered, n).readBytes(n))
+            }
+        } else {
+            source.inflateTo(dataOffset(entry), entry.compressedSize, ::consume)
+        }
+        currentCoroutineContext().ensureActive()
+        require(delivered == entry.size && crc.value == entry.crc32) { "ZIP size or CRC mismatch" }
+    }
+}
