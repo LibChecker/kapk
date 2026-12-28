@@ -5,7 +5,7 @@ import java.util.zip.Inflater
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-private const val BLOCK = 64 * 1024
+internal const val INFLATE_BLOCK = 64 * 1024
 
 /** Only used for complete, bounded reads. Streaming callbacks keep receiving independent chunks. */
 internal actual suspend fun BufferedArchiveSource.inflateBuffered(
@@ -15,7 +15,7 @@ internal actual suspend fun BufferedArchiveSource.inflateBuffered(
 ) {
     checkRange(size, offset, count)
     val context = currentCoroutineContext()
-    val input = ByteArray(minOf(count, BLOCK.toLong()).toInt())
+    val input = ByteArray(minOf(count, INFLATE_BLOCK.toLong()).toInt())
     val inflater = Inflater(true)
     var supplied = 0L
     try {
@@ -30,7 +30,7 @@ internal actual suspend fun BufferedArchiveSource.inflateBuffered(
             // A stream can still need a final block after producing the declared length.
             // Probe into a separate byte even when the destination is a larger pooled array.
             val n = if (target.remaining == 0) inflater.inflate(ByteArray(1))
-            else inflater.inflate(target.bytes, target.written, minOf(BLOCK, target.remaining))
+            else inflater.inflate(target.bytes, target.written, minOf(INFLATE_BLOCK, target.remaining))
             when {
                 n > 0 -> target.accept(n)
                 inflater.finished() -> break

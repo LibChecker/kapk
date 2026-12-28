@@ -204,6 +204,10 @@ timings. See [DEX measurements](benchmarks/README.md#dex-measurements).
 - Direct inflation still reserves compressed input and charges output
   before accepting it. Check cancellation between blocks and verify
   size and CRC on completion. Keep prefix reads separate.
+- Keep desktop JVM read-ahead opt-in. Only overlap mandatory reads from
+  sources that support concurrency. Bound both buffers together, keep
+  result processing ordered and join outstanding work on cancellation.
+  Fall back to serial traversal for short-circuit queries and tight budgets.
 - Only publish a complete caller index. Its budget is independent of the
   APK input and inflation limits. A single reader can hold up to four
   immutable, entry-clipped page windows for interleaved DEX tables.

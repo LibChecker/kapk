@@ -155,6 +155,8 @@ class ApkArchive internal constructor(
     private val manifests = ManifestCache(options.maxManifestCacheEntries)
     val resources = ApkResources(this)
 
+    internal val supportsReadAhead: Boolean get() = depth == 0 && source is BufferedArchiveSource
+
     internal fun checkOpen() = check(!closed) { "Archive closed" }
 
     private suspend fun lookup(name: String): ApkEntry? {

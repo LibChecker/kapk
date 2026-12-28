@@ -1,5 +1,6 @@
 package io.github.libchecker.kapk
 
+import io.github.libchecker.kapk.binary.BinaryInput
 import io.github.libchecker.kapk.binary.DexBuffer
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
@@ -43,13 +44,21 @@ suspend fun ApkArchive.visitDexFiles(
     scope: DexEntryScope = DexEntryScope.ROOT,
     limits: DexLimits = DexLimits(),
     visit: suspend (DexFile, DexView) -> DexFileVisit,
-): ParseResult<DexFilesVisited> = visitFiles(scope, limits, null, false, visit)
+): ParseResult<DexFilesVisited> = visitFiles(scope, limits, null, false, null, visit)
+
+/** Provided only by opt-in platform readers. Consume results strictly in directory order. */
+internal interface DexReadAhead : AutoCloseable {
+    suspend fun read(index: Int): BinaryInput
+}
+
+internal typealias DexReadAheadFactory = suspend (ApkArchive, List<ApkEntry>, Int) -> DexReadAhead?
 
 private suspend fun ApkArchive.visitFiles(
     scope: DexEntryScope,
     limits: DexLimits,
     split: String?,
     exhaustive: Boolean,
+    prefetch: DexReadAheadFactory?,
     visit: suspend (DexFile, DexView) -> DexFileVisit,
 ): ParseResult<DexFilesVisited> {
     val entries = try {
@@ -66,35 +75,40 @@ private suspend fun ApkArchive.visitFiles(
             capacity = maxOf(capacity, entry.size.toInt())
         }
     }
+    val queue = if (exhaustive) prefetch?.invoke(this, entries, capacity) else null
     val buffer = DexBuffer(this, capacity)
     val issues = mutableListOf<ParseIssue>()
     var logical = 0
     var physical = 0
     var stopped = false
-    outer@ for (entry in entries) {
-        context.ensureActive()
-        val path = requireNotNull(entry.name)
-        try {
-            physical++
-            val input = buffer.read(entry)
-            var offset = 0L
-            do {
-                if (logical >= options.maxEntries) throw BudgetExceeded(Limit.ENTRIES)
-                input.dexView(entry.size, offset, limits, this).use { view ->
-                    logical++
-                    val file = DexFile(path, view.header, split)
-                    stopped = userCallback { visit(file, view) } == DexFileVisit.STOP
-                    offset += view.header.fileSize
-                }
-                context.ensureActive()
-                if (stopped) break@outer
-            } while (offset < entry.size)
-        } catch (failure: UserCallbackFailure) {
-            throw failure.original
-        } catch (e: Exception) {
-            issues += e.asIssue().inFile(null, path)
-            if (issues.size >= 1024) break
+    try {
+        outer@ for ((index, entry) in entries.withIndex()) {
+            context.ensureActive()
+            val path = requireNotNull(entry.name)
+            try {
+                physical++
+                val input = queue?.read(index) ?: buffer.read(entry)
+                var offset = 0L
+                do {
+                    if (logical >= options.maxEntries) throw BudgetExceeded(Limit.ENTRIES)
+                    input.dexView(entry.size, offset, limits, this).use { view ->
+                        logical++
+                        val file = DexFile(path, view.header, split)
+                        stopped = userCallback { visit(file, view) } == DexFileVisit.STOP
+                        offset += view.header.fileSize
+                    }
+                    context.ensureActive()
+                    if (stopped) break@outer
+                } while (offset < entry.size)
+            } catch (failure: UserCallbackFailure) {
+                throw failure.original
+            } catch (e: Exception) {
+                issues += e.asIssue().inFile(null, path)
+                if (issues.size >= 1024) break
+            }
         }
+    } finally {
+        queue?.close()
     }
     val summary = DexFilesVisited(physical, logical, stopped)
     return if (issues.isEmpty()) ParseResult.Complete(summary) else ParseResult.Partial(summary, issues)
@@ -119,11 +133,12 @@ suspend fun ApkSet.scanDex(
 ): ParseResult<DexArchiveResult> =
     scanArchives(members.map { it.identity.splitName to it.archive }, query, scope, limits)
 
-private suspend fun scanArchives(
+internal suspend fun scanArchives(
     archives: List<Pair<String?, ApkArchive>>,
     query: DexScanQuery,
     scope: DexEntryScope,
     limits: DexLimits,
+    prefetch: DexReadAheadFactory? = null,
 ): ParseResult<DexArchiveResult> = parse { issues ->
     val pending = query.groups.toMutableMap()
     val remainingStrings = query.poolStrings.toMutableSet()
@@ -133,7 +148,7 @@ private suspend fun scanArchives(
     var stopped = false
     val exhaustive = query.annotations != null || query.stringPrefixes.isNotEmpty()
     for ((split, archive) in archives) {
-        val visited = archive.visitFiles(scope, limits, split, exhaustive) { file, view ->
+        val visited = archive.visitFiles(scope, limits, split, exhaustive, prefetch) { file, view ->
             val projected = query.copy(groups = pending, poolStrings = remainingStrings)
             val result = view.scan(projected)
             val value = when (result) {

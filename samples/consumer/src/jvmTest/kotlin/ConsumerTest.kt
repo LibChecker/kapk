@@ -58,6 +58,15 @@ class ConsumerTest {
         }
     }
 
+    @Test fun desktopParallelScan() = runTest {
+        val bytes = zip("classes.dex" to annotatedDex(), "classes2.dex" to annotatedDex())
+        Apk.open(bytes).use { apk ->
+            val plan = dexScanQuery { stringPrefix("~~R8") }
+            assertEquals(apk.scanDex(plan), apk.scanDexParallel(plan))
+            assertEquals(2, apk.scanDexParallel { stringPrefix("~~R8") }.getOrThrow().files.size)
+        }
+    }
+
     @Test fun splitResolutionAndFileOverloads() = runTest {
         val bytes = zip("base.apk" to baseApk(), "split_ca.apk" to canadaApk())
         assertTrue(libraries(bytes).getOrThrow().isEmpty())

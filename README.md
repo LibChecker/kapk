@@ -432,6 +432,28 @@ parameter list matches all overloads. An empty list requires no parameters.
   are retained. Use `dropCallerIndex()` or close the view to release it.
   Single searches, especially early hits, can be cheaper without an index.
 
+### Optional read-ahead on desktop JVM
+
+```kotlin
+val markers = apk.scanDexParallel(maxParallelBufferBytes = 64 * 1024 * 1024) {
+    stringPrefix("~~R8")
+    stringPrefix("~~D8")
+}
+```
+
+`scanDexParallel` accepts the same plans as `scanDex` on an archive or
+an APK set. For queries requiring every DEX, it can inflate two entries
+at once. It processes views, hits and issues in directory order. Members
+of a set still run in sequence.
+
+Read-ahead requires a top-level file or byte array and at least two
+DEFLATED DEX entries. The smaller of `maxParallelBufferBytes` and
+`ApkOptions.maxBufferBytes` must fit both output buffers and inflater
+input blocks. If the limits are tight, the source is borrowed or nested,
+the DEX layout includes stored entries, or the query can stop early, the
+reader uses the normal serial path. Setting `maxParallelBufferBytes` to
+zero disables read-ahead. The default `scanDex` always runs serially.
+
 ## Architecture
 
 All targets share the Kotlin parsers. Platform adapters handle file
