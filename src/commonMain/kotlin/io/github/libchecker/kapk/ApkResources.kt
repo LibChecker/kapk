@@ -26,7 +26,9 @@ data class ResourceValue(
     val splitName: String? = null,
 )
 
-class ApkResources internal constructor(private val archive: ApkArchive) {
+class ApkResources internal constructor(private val archive: ApkArchive) : ResourceResolver() {
+    override fun checkOpen() = archive.checkOpen()
+
     private val lock = Mutex()
     private var table: ResourceTable? = null
 
@@ -48,40 +50,64 @@ class ApkResources internal constructor(private val archive: ApkArchive) {
 
     /** Locale tags declared by nonempty type chunks, without Android fallback. */
     @Throws(Exception::class)
-    suspend fun locales(): ParseResult<Set<String>> = parse { lock.withLock { table().locales() } }
+    override suspend fun locales(): ParseResult<Set<String>> = parse { lock.withLock { table().locales() } }
 
     /** All configurations for this ID. No other resource values are decoded. */
     @Throws(Exception::class)
-    suspend fun values(id: Int): ParseResult<List<ResourceValue>> = parse {
+    override suspend fun values(id: Int): ParseResult<List<ResourceValue>> = parse {
         lock.withLock { table().values(id) }
     }
 
-    internal suspend fun matching(id: Int, tag: String?): List<ResourceValue> = lock.withLock {
+    override suspend fun matching(id: Int, tag: String?, issues: MutableList<ParseIssue>): List<ResourceValue> = lock.withLock {
         table().values(id) { !it.hasOtherQualifiers && it.locale.equals(tag, ignoreCase = true) }
     }
+}
+
+/** Common resource queries for a single APK or a validated set of APKs. */
+sealed class ResourceResolver {
+    internal abstract fun checkOpen()
+    internal abstract suspend fun matching(id: Int, tag: String?, issues: MutableList<ParseIssue>): List<ResourceValue>
+
+    @Throws(Exception::class)
+    abstract suspend fun locales(): ParseResult<Set<String>>
+
+    @Throws(Exception::class)
+    abstract suspend fun values(id: Int): ParseResult<List<ResourceValue>>
 
     /** Follows aliases through exact locale and unqualified configurations only. */
     @Throws(Exception::class)
     suspend fun resolve(id: Int, locale: String? = null, fallback: Boolean = true): ParseResult<ResourceValue?> =
-        parse { issues ->
-            resolveReferences(id, locale, fallback, issues, ::matching)
-        }
+        parse { issues -> resolveReferences(id, locale, fallback, issues, referenced = false) }
 
     @Throws(Exception::class)
     suspend fun resolveString(id: Int, locale: String? = null, fallback: Boolean = true): ParseResult<String?> =
-        when (val result = resolve(id, locale, fallback)) {
-            is ParseResult.Complete -> ParseResult.Complete(result.value?.value?.text)
-            is ParseResult.Partial -> ParseResult.Partial(result.value?.value?.text, result.issues)
-            is ParseResult.Failure -> result
+        resolve(id, locale, fallback).map { it?.value?.text }
+
+    /** A missing attribute or @null is different from an unresolved nonzero reference. */
+    @Throws(Exception::class)
+    suspend fun resolveString(
+        value: AndroidValue?,
+        locale: String? = null,
+        fallback: Boolean = true,
+    ): ParseResult<String?> = parse { issues ->
+        checkOpen()
+        currentCoroutineContext().ensureActive()
+        when {
+            value == null || value.type == 0 || value.reference == 0 -> null
+            value.type == 3 -> requireNotNull(value.text) { "Missing typed string" }
+            value.reference != null ->
+                resolveReferences(value.data, locale, fallback, issues, referenced = true)?.value?.text
+            else -> throw UnsupportedOperationException("Expected a string or resource reference")
         }
+    }
 }
 
-internal suspend fun resolveReferences(
+private suspend fun ResourceResolver.resolveReferences(
     id: Int,
     locale: String?,
     fallback: Boolean,
     issues: MutableList<ParseIssue>,
-    values: suspend (Int, String?) -> List<ResourceValue>,
+    referenced: Boolean,
 ): ResourceValue? {
     val visited = mutableSetOf<Int>()
     var current = id
@@ -91,13 +117,15 @@ internal suspend fun resolveReferences(
         require(visited.add(current)) { "Resource reference cycle" }
         if (visited.size > 32) throw BudgetExceeded(Limit.DEPTH)
         suspend fun match(tag: String?): ResourceValue? {
-            val matches = values(current, tag)
+            val matches = matching(current, tag, issues)
             if (matches.size > 1) throw ApkException(ParseIssue(IssueKind.AMBIGUOUS, "Multiple configurations for $current"))
             return matches.singleOrNull()
         }
         val selected = match(locale) ?: if (fallback && locale != null) match(null) else null
         if (selected == null) {
-            if (last != null) issues += ParseIssue(IssueKind.MISSING, "Unresolved reference $current")
+            if (last != null || referenced && (locale == null || fallback)) {
+                issues += ParseIssue(IssueKind.MISSING, "Unresolved reference $current")
+            }
             return last
         }
         val next = selected.value.reference ?: return selected

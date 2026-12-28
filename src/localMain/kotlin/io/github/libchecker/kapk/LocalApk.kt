@@ -30,3 +30,10 @@ suspend fun Apk.manifest(
 
 suspend fun Apk.identity(path: String, options: ApkOptions = defaultOptions) =
     manifest(path, ManifestQuery.Identity, options).map { it.identity }
+
+suspend fun <T> Apk.withSet(
+    path: String,
+    device: DeviceSpec? = null,
+    options: ApkOptions = defaultOptions,
+    block: suspend (ApkSet) -> ParseResult<T>,
+): ParseResult<T> = tryOpen(path, options).useSet(device, block)

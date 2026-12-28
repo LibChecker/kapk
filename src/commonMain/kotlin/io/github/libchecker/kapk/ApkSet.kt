@@ -89,36 +89,59 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
         }
     }
 
+    val resources = ApkSetResources(this)
+
     @Throws(Exception::class)
-    suspend fun locales(): ParseResult<Set<String>> = parse { issues ->
+    suspend fun locales(): ParseResult<Set<String>> = resources.locales()
+
+    @Throws(Exception::class)
+    suspend fun resolve(id: Int, locale: String? = null, fallback: Boolean = true): ParseResult<ResourceValue?> =
+        resources.resolve(id, locale, fallback)
+}
+
+class ApkSetResources internal constructor(private val set: ApkSet) : ResourceResolver() {
+    override fun checkOpen() = set.members.forEach { it.archive.checkOpen() }
+
+    private fun <T> ParseResult<T>.from(member: ApkMember, issues: MutableList<ParseIssue>): T? =
+        if (this is ParseResult.Failure && issue.kind == IssueKind.MISSING) null
+        else collect(member.identity.splitName, issues)
+
+    @Throws(Exception::class)
+    override suspend fun locales(): ParseResult<Set<String>> = parse { issues ->
         buildSet {
-            for (member in members) {
-                val tags = member.archive.resources.locales()
-                if (tags is ParseResult.Failure && tags.issue.kind == IssueKind.MISSING) continue
-                addAll(tags.collect(member.identity.splitName, issues).orEmpty())
+            for (member in set.members) {
+                addAll(member.archive.resources.locales().from(member, issues).orEmpty())
+            }
+        }
+    }
+
+    @Throws(Exception::class)
+    override suspend fun values(id: Int): ParseResult<List<ResourceValue>> = parse { issues ->
+        buildList {
+            for (member in set.members) {
+                val values = member.archive.resources.values(id).from(member, issues)
+                for (value in values.orEmpty()) add(value.copy(splitName = member.identity.splitName))
             }
         }
     }
 
     /** Prefer the exact locale across the set before falling back to the default. */
-    @Throws(Exception::class)
-    suspend fun resolve(id: Int, locale: String? = null, fallback: Boolean = true): ParseResult<ResourceValue?> =
-        parse { issues ->
-            resolveReferences(id, locale, fallback, issues) { key, tag ->
-                buildList {
-                    for (member in members) {
-                        val name = member.identity.splitName
-                        try {
-                            val matches = member.archive.resources.matching(key, tag)
-                            for (value in matches) add(value.copy(splitName = name))
-                        } catch (e: Exception) {
-                            val issue = e.asIssue()
-                            if (issue.kind != IssueKind.MISSING) issues += issue.at(name)
-                        }
-                    }
-                }
+    override suspend fun matching(
+        id: Int,
+        tag: String?,
+        issues: MutableList<ParseIssue>,
+    ): List<ResourceValue> = buildList {
+        for (member in set.members) {
+            val name = member.identity.splitName
+            try {
+                val matches = member.archive.resources.matching(id, tag, issues)
+                for (value in matches) add(value.copy(splitName = name))
+            } catch (e: Exception) {
+                val issue = e.asIssue()
+                if (issue.kind != IssueKind.MISSING) issues += issue.at(name)
             }
         }
+    }
 }
 
 private fun ParseIssue.at(split: String?) = copy(message = "${split ?: "base"}: $message")
@@ -130,7 +153,7 @@ internal fun <T> ParseResult<T>.collect(split: String?, problems: MutableList<Pa
         value
     }
     is ParseResult.Failure -> {
-        problems += issue.at(split)
+        problems += issues.map { it.at(split) }
         null
     }
 }

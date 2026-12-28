@@ -12,6 +12,9 @@ class FileApiTest {
             assertEquals(Apk.identity(file.path), Apk.identity(file))
             assertEquals(Apk.inspect(file), Apk.manifest(file.path))
             Apk.tryOpen(file).getOrThrow().use { assertTrue(it.readManifest().isComplete) }
+            file.writeBytes(flatSetBytes())
+            assertEquals("kapk", Apk.withSet(file) { it.applicationLabel() }.getOrThrow())
+            assertEquals("Application", Apk.withSet(file.path) { it.applicationLabel("fr") }.getOrThrow())
         } finally {
             file.delete()
         }

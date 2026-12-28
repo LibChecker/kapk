@@ -213,3 +213,35 @@ private fun ApkArchive.container(
     }
     return ApkContainer(this, format, pkg, version, variants)
 }
+
+/** Own the outer and selected archives for one query. The block may return partial evidence. */
+suspend fun <T> Apk.withSet(
+    bytes: ByteArray,
+    device: DeviceSpec? = null,
+    options: ApkOptions = defaultOptions,
+    block: suspend (ApkSet) -> ParseResult<T>,
+): ParseResult<T> = tryOpen(bytes, options).useSet(device, block)
+
+/** Borrows the custom input. Only archives opened here are closed. */
+suspend fun <T> Apk.withSet(
+    input: RandomAccessSource,
+    device: DeviceSpec? = null,
+    options: ApkOptions = defaultOptions,
+    block: suspend (ApkSet) -> ParseResult<T>,
+): ParseResult<T> = tryBorrow(input, options).useSet(device, block)
+
+internal suspend fun <T> ParseResult<ApkArchive>.useSet(
+    device: DeviceSpec?,
+    block: suspend (ApkSet) -> ParseResult<T>,
+): ParseResult<T> = flatMap { outer ->
+    outer.use {
+        it.container().flatMap { container ->
+            container.openSet(device).flatMap { opened ->
+                opened.use { selected ->
+                    currentCoroutineContext().ensureActive()
+                    block(selected.set).also { currentCoroutineContext().ensureActive() }
+                }
+            }
+        }
+    }
+}

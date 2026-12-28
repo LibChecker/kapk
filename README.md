@@ -183,17 +183,21 @@ from your predicate or sink propagate to the caller.
 
 ## Resolve resources
 
-Read an application label directly when it is literal text. If the label
-is a reference, ask for a locale explicitly.
+Use `applicationLabel` for a literal or a resource reference. The same
+query works on an `ApkSet`. For another typed manifest value, pass it
+directly to `resources.resolveString`.
 
 ```kotlin
-suspend fun label(apk: ApkArchive, locale: String): String? {
-    val label = apk.readManifest().getOrThrow().application?.label ?: return null
-    return label.text ?: label.reference?.let {
-        apk.resources.resolveString(it, locale).getOrThrow()
-    }
-}
+val label = apk.applicationLabel("fr").getOrThrow()
+val icon = apk.applicationIconPath()
+val value = apk.readManifest().getOrThrow().application?.label
+val translated = apk.resources.resolveString(value, "fr-CA", fallback = false)
 ```
+
+A missing label or explicit `@null` yields a complete null. A dangling
+reference can yield a partial result. `applicationIconPath()` checks that
+the unqualified path exists in its APK. It leaves rendering and device
+qualifier selection to the caller.
 
 `resources.locales()` lists packaged locale configurations.
 `resources.values(id)` returns variants with their keys, typed values,
@@ -224,7 +228,9 @@ BinaryXml.visit(xmlBytes) { event ->
 version codes, split names, and dependencies. Keep the archives open while
 you use the set. Close them yourself when you finish. Exact locale matches
 across all members take precedence over unqualified values. Resolved values
-and native library records carry their source split.
+and native library records carry their source split. `apk.resources` and
+`set.resources` both implement `ResourceResolver`. Use `values(id)` to
+inspect all configurations with their source splits.
 
 `apk.nativeLibraries()` lists direct children of `lib/<abi>/` and reports
 the offset of the first data byte. `zipAligned16KiB` is null for compressed
@@ -237,15 +243,17 @@ does not establish signer identity or whether the APK can be installed.
 ## Open an APKS or XAPK
 
 ```kotlin
-suspend fun libraries(bytes: ByteArray): List<NativeLibrary> =
-    Apk.open(bytes).use { outer ->
-        val container = outer.container().getOrThrow()
-        val device = DeviceSpec(35, listOf("arm64-v8a"), 420, listOf("fr-CA"))
-        container.openSet(device).getOrThrow().use { opened ->
-            opened.set.nativeLibraries().getOrThrow()
-        }
-    }
+suspend fun libraries(bytes: ByteArray): ParseResult<List<NativeLibrary>> {
+    val device = DeviceSpec(35, listOf("arm64-v8a"), 420, listOf("fr-CA"))
+    return Apk.withSet(bytes, device) { set -> set.nativeLibraries() }
+}
 ```
+
+`withSet` takes the same inputs as the manifest shortcuts. Return a
+`ParseResult` from the block. The helper closes selected archives and
+the outer archive on return, failure or cancellation. A custom source
+stays open. Use `outer.container().getOrThrow()` and `container.openSet`
+for explicit variant and path selection.
 
 The APKS reader uses `toc.pb` for variant, SDK, ABI, language, and density
 selection. For other targeting rules, inspect `container.variants` and pass

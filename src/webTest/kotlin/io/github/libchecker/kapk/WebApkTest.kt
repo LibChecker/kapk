@@ -13,6 +13,14 @@ private fun file(data: Int8Array): Blob = js("new File([data], 'test.apk')")
 
 class WebApkTest {
     @Test
+    fun scopesNestedBrowserFiles() = runTest {
+        val bytes = flatSetBytes()
+        val data = Int8Array(bytes.size)
+        for (i in bytes.indices) data[i] = bytes[i]
+        assertEquals("Application", Apk.withSet(file(data)) { it.applicationLabel("fr") }.getOrThrow())
+    }
+
+    @Test
     fun opensBrowserFileAsBlob() = runTest {
         val bytes = baseApk()
         val data = Int8Array(bytes.size)
