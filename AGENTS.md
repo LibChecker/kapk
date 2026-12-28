@@ -1,0 +1,106 @@
+# Working on kapk
+
+Read [README.md](README.md) for the planned scope. Keep both documents in
+English. Describe features as available only after they work on the stated
+targets.
+
+## Build and test
+
+- Run `./gradlew assemble` to check artifacts and shared Kotlin metadata.
+  A target build can pass while an intermediate source set still fails.
+- Run `./gradlew jvmTest macosArm64Test jsBrowserTest wasmJsBrowserTest testAndroidHostTest`
+  for host tests and headless Chrome. Run `ANDROID_SERIAL="$serial" ./gradlew connectedAndroidDeviceTest`
+  with the selected device serial for Android instrumentation.
+- Keep shared fixtures in `commonTest`. The `local` source sets cover Android,
+  JVM, and macOS. The `java` subgroup covers Android and JVM. The `web`
+  source sets cover browser JS and Wasm.
+- When updating Okio, rerun the truncated and empty stream cases. The JVM
+  inflater can probe for EOF after a valid stream. Okio Native can treat
+  premature input exhaustion as a successful read.
+
+## Architecture
+
+- Start with one publishable Kotlin Multiplatform module. Use internal
+  packages for format readers. Split modules only when a consumer or
+  dependency requires a separate artifact.
+- Keep binary parsing, queries, models, limits, and errors in `commonMain`.
+  Confine platform file access, decompression, and JS interop to adapters.
+  Keep Android framework types and LibChecker dependencies out of the public API.
+- LibChecker owns package selection, PackageManager calls, import staging,
+  cache revisions, Rules, Room, and UI. Keep kapk usable on a standalone APK.
+  Work on the consumer in a separate task.
+- Use Okio for file access and buffering where available. Keep ZIP entry
+  identity, directory order, duplicate names, and offsets under kapk's control.
+- Implement Android binary XML (AXML) in common Kotlin. The manifest reader
+  consumes XML events and interprets namespaces and typed attributes.
+  Share string pool and typed value decoding with the resource table (ARSC)
+  reader. Preserve unresolved references. Keep the Java AXML reader in
+  comparison tests outside the common implementation.
+- Check file-level licenses before porting code or fixtures. Preserve
+  applicable copyright notices, attribution, and modification notices.
+
+## Implementation order
+
+1. Prove range reads and raw DEFLATE on Android, desktop JVM, `macosArm64`,
+   browser `js`, and browser `wasmJs` with the same fixture. Test
+   `Blob.slice()` and `DecompressionStream("deflate-raw")` in both web targets.
+   Report an unsupported backend explicitly when the browser lacks it.
+2. Build bounded binary readers and ZIP32/ZIP64 directory traversal. Support
+   selective scans for one-off queries and a reusable index for repeated reads.
+3. Add AXML events, then manifest queries. Decode only requested fields.
+   Add resource configuration enumeration and targeted string resolution.
+4. Compare results with LibChecker before migrating any reader. Extend
+   coverage to split APKs, signing structures, and native library offsets.
+
+## I/O and ownership
+
+- Use suspending reads at explicit offsets. Decode buffered primitives
+  synchronously. Use checked 64-bit ranges and reject offsets that lose
+  precision at the JavaScript boundary.
+- Keep each query's cursor and inflater private. Share only a complete
+  index. Coordinate concurrent index construction and serialize access to
+  sources that cannot handle concurrent reads.
+- Close sources opened by kapk. Leave borrowed sources open. Release entry
+  readers and inflaters on success, failure, and cancellation. Reject reads
+  after the archive closes.
+- Read stored entries through bounded slices. Inflate compressed entries
+  sequentially. Require an explicit budget and storage policy before
+  buffering or staging an entire nested archive.
+- Limit input bytes, actual decompressed output, retained memory, entry
+  counts, and nesting separately. Charge nested reads to the parent budget.
+  Check cancellation during I/O, inflation, and long parsing loops. Propagate
+  cancellation to the caller.
+
+## Result semantics
+
+- Track completeness per query. Distinguish unrequested fields, confirmed
+  absence, partial evidence, and failure. If a directory scan stops early,
+  keep libraries already found and mark the list incomplete.
+- Validate lengths and offsets against the enclosing region before reading
+  or allocating. Report ambiguous critical entries, malformed data,
+  unsupported formats, I/O failures, and exhausted budgets separately.
+  A prefix read cannot establish a full entry's CRC.
+- Keep split provenance. Check package identity, version, and split
+  dependencies before combining members. An APKS archive may contain
+  mutually exclusive variants. Respect declared membership in XAPK files.
+- Report signing scheme indicators separately from signature verification.
+  Derive stored library data offsets from the local ZIP header. Report
+  16 KiB ZIP alignment separately from ELF load segment alignment.
+
+## Verification
+
+- Run shared fixtures on all five initial targets. Compare normalized values
+  and completeness. Record the browser and target for web runs. A Node.js
+  run alone cannot validate browser file access.
+- Cover ZIP64 extra fields, misleading end signatures in comments, data
+  descriptors, duplicate names, truncated chunks, invalid string indices,
+  budget exhaustion, cancellation, and handle ownership.
+- Cross-check supported cases with LibChecker and independent tools such
+  as `aapt2` and `zipalign`. Investigate discrepancies before accepting a
+  new expected result.
+- For performance changes, compare identical inputs on the same device and
+  build configuration. Separate cold opens from repeated queries. Report
+  median and p95 latency, bytes read and inflated, directory scans, peak
+  memory, and release size changes against a named baseline.
+- Report commands, results, and skipped targets with reasons. Keep temporary
+  measurements and machine-specific paths out of project documentation.
