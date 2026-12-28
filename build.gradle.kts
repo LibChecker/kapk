@@ -63,6 +63,7 @@ kotlin {
     }
 
     val comparison = providers.gradleProperty("kapk.compare").orNull
+    val dexBenchmark = providers.gradleProperty("kapk.dexBenchmark").isPresent
     val checkBundle = providers.gradleProperty("kapk.bundleCheck").isPresent
     sourceSets {
         if (checkBundle) jvmTest { kotlin.srcDir("benchmarks/bundle") }
@@ -81,6 +82,10 @@ kotlin {
         }
         named("androidDeviceTest") {
             dependencies { implementation("androidx.test:runner:1.7.0") }
+            if (dexBenchmark) {
+                kotlin.srcDir("benchmarks/dex")
+                resources.srcDir(layout.buildDirectory.dir("dex-benchmark/resources"))
+            }
             if (comparison != null) {
                 require(comparison.matches(Regex("[a-f0-9]{40}")))
                 val reference = layout.buildDirectory.dir("compare/$comparison")

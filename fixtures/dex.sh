@@ -39,3 +39,18 @@ with out.open("w") as dest:
     dest.write(" +\n".join('    "' + line + '"' for line in textwrap.wrap(encoded, 104)))
     dest.write("\n)\n")
 PY
+
+# Independent operand IDs and byte offsets from the SDK disassembly.
+python3 - <<'PY'
+from pathlib import Path
+import re
+source = Path("build/fixtures/dex/annotations.txt").read_bytes().decode("utf-8", errors="replace")
+pattern = r"^([\da-f]+): .*?\|([\da-f]+): (?:const-string|invoke-).*// (string|method)@([\da-f]+)"
+hits = re.findall(pattern, source, re.MULTILINE)
+assert hits
+with Path("src/commonTest/kotlin/io/github/libchecker/kapk/AnnotationFixture.kt").open("a") as dest:
+    dest.write("\ninternal val disassembledReferences = listOf(\n")
+    for offset, pc, kind, index in hits:
+        dest.write(f'    "{int(offset,16)}:{int(pc,16)}:{kind.upper()}:{int(index,16)}",\n')
+    dest.write(")\n")
+PY

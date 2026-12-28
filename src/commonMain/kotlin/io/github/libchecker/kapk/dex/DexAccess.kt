@@ -21,6 +21,13 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
     private val prototypes = mutableMapOf<Int, Pair<List<String>, String>>()
     private var charsLeft = limits.maxStringChars
     private var recordsLeft = limits.maxRecords
+    private var codeUnitsLeft = limits.maxCodeUnits
+
+    fun chargeCodeUnits(n: Int) {
+        require(n > 0)
+        if (n > codeUnitsLeft) throw BudgetExceeded(Limit.CODE)
+        codeUnitsLeft -= n
+    }
     private val input = file.input
 
     private val mapCounts = mutableMapOf<Int, Int>()

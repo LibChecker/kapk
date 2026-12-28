@@ -174,6 +174,13 @@ includes real Kotlin metadata, Java annotations, and strings that have no
 method-body references. Keep version inference and marker interpretation
 in the consumer.
 
+Use the SDK disassembly for independent string and method operand checks.
+A method ID or string ID alone never establishes use by a class. Keep IDs
+local to one logical DEX. Validate widths before advancing, skip payload
+contents, and retain partial results across recoverable operand errors.
+Benchmark typed and ID visitors on the same frozen input before comparing
+timings. See [DEX measurements](benchmarks/README.md#dex-measurements).
+
 ## Platform checks
 
 - Cross-link Linux tests with `./gradlew linkDebugTestLinuxArm64 linkDebugTestLinuxX64`.

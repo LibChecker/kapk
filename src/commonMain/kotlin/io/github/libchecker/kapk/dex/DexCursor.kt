@@ -7,34 +7,33 @@ import kotlinx.coroutines.ensureActive
 
 /** Sequential cursor for variable-width DEX data. Refills cannot escape the physical file. */
 internal class DexCursor(private val dex: DexAccess, start: Long) {
-    private var window = BinaryReader(byteArrayOf())
+    var buffer = BinaryReader(byteArrayOf())
+        private set
     private var next = start
-    val position get() = next - window.remaining
+    val position get() = next - buffer.remaining
 
     init {
         dex.data(start, 1)
     }
 
-    suspend fun byte(): Int {
-        if (window.remaining == 0) {
-            currentCoroutineContext().ensureActive()
-            require(next < dex.file.size) { "Truncated DEX item" }
-            val count = minOf(256L, dex.file.size - next).toInt()
-            window = dex.file.input.read(next, count)
-            next += count
-        }
-        return window.readU8()
+    internal suspend fun refill() {
+        currentCoroutineContext().ensureActive()
+        val start = position
+        require(start < dex.file.size) { "Truncated DEX item" }
+        val count = minOf(256L, dex.file.size - start).toInt()
+        buffer = dex.file.input.read(start, count)
+        next = start + count
     }
 
-    suspend fun unsigned(): Long {
-        var n = 0L
-        for (shift in 0..28 step 7) {
-            val b = byte()
-            require(shift != 28 || b <= 15) { "Invalid DEX ULEB128" }
-            n = n or ((b and 127).toLong() shl shift)
-            if (b < 128) return n
-        }
-        throw IllegalArgumentException("Invalid DEX ULEB128")
+    suspend fun byte(): Int {
+        if (buffer.remaining == 0) refill()
+        return buffer.readU8()
+    }
+
+    // Avoid a suspended call for each byte of every field and method delta.
+    suspend inline fun unsigned(): Long {
+        if (buffer.remaining < 5) refill()
+        return buffer.unsignedLeb()
     }
 
     suspend fun index(): Int = unsigned().checkedInt()

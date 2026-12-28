@@ -13,8 +13,10 @@ data class DexLimits(
     val maxStringChars: Int = 8 * 1024 * 1024,
     val maxStringLength: Int = 1024 * 1024,
     val maxValueDepth: Int = 32,
+    val maxCodeUnits: Long = 32L * 1024 * 1024,
 ) {
     init {
+        require(maxCodeUnits >= 0)
         require(maxRecords >= 0 && maxStringChars >= 0 && maxStringLength >= 0 && maxValueDepth in 0..64)
     }
 }

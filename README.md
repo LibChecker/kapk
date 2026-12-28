@@ -240,6 +240,33 @@ The default annotation site is the class. Use `DexAnnotationQuery.sites` to
 include fields, methods, or parameters. Unselected element values are skipped
 within the same depth and work limits.
 
+### Inspect method bodies
+
+`declaredMethods()` returns definitions with their access flags and
+`code_item` locations. Native and abstract methods have no code.
+`visitInstructions` walks instructions in file order within each method.
+It reports the caller, code-unit offset, width, opcode, and typed operand.
+Switch tables and array payloads each occupy a single record.
+
+For scans that need only a few operands, use the ID visitor. Resolve IDs
+against the same logical DEX before closing the view.
+
+```kotlin
+val refs = DexCodeQuery(references = setOf(DexReferenceKind.METHOD))
+val callers = mutableSetOf<Int>()
+val result = dex.visitReferenceIds(refs) { _, caller, _, _, _, target, _ ->
+    if (target == targetMethodId) callers.add(caller)
+    DexVisit.CONTINUE
+}
+```
+
+`DexVisit.STOP` ends a traversal by request. `SKIP_METHOD` and `SKIP_CLASS`
+limit the remaining scope. A damaged operand can yield partial evidence
+from other instructions. Check the result before declaring a reference
+absent. A static invocation does not prove a branch ran at runtime.
+The reader follows the Android [DEX format](https://source.android.com/docs/core/runtime/dex-format)
+and [Dalvik instruction formats](https://source.android.com/docs/core/runtime/dalvik-bytecode).
+
 ## How a query works
 
 To read a package name in a browser, kapk reads the end of the selected
@@ -267,5 +294,5 @@ package name and original label reference available.
 ## Scope
 
 kapk reads files. It does not install, edit, repackage, or verify the
-cryptographic signatures of APKs. DEX queries stop at references and
-declarations. The library does not execute code from the archive.
+cryptographic signatures of APKs. The instruction reader extracts static references.
+The library does not execute code from the archive.

@@ -45,3 +45,34 @@ consumers with the same Kotlin, Okio, and coroutine dependencies. The second
 opens a local APK and queries its basic manifest. Compare raw DEX and zlib
 level 9 sizes. These deltas estimate the cost for this call graph. Measure
 the consuming app separately before removing its existing dependencies.
+
+## DEX measurements
+
+Freeze a single input before enabling the benchmark source set. Use a
+locally built test APK with at least one DEX. Keep the same copy for all
+comparisons. The staged file is embedded only in opt-in test builds.
+
+```sh
+./gradlew packageAndroidDeviceTest
+mkdir -p build/dex-benchmark/resources
+cp build/outputs/apk/androidTest/kapk-androidTest.apk build/dex-benchmark/resources/kapk-input.bin
+ANDROID_SERIAL="$serial" ./gradlew connectedAndroidDeviceTest -Pkapk.dexBenchmark \
+  -Pandroid.testInstrumentationRunnerArguments.class=io.github.libchecker.kapk.InstructionComparison
+grep KapkDex build/outputs/androidTest-results/connected/*/*/*InstructionComparison*.txt
+./gradlew assembleAndroidMain
+python3 benchmarks/r8_size.py --dex
+```
+
+The reference test compares the complete ordered sequence of caller ID,
+code-unit position, opcode, reference ID, and secondary prototype for string
+and method operands in the largest DEX by class count. The timing loops use
+fresh views over the same decompressed bytes. Both readers must finish and
+produce the same digest. ZIP input and inflation are reported separately.
+Allocation deltas use the process-wide ART counter. Heap growth is the
+largest sampled increase during an additional untimed query after GC,
+with a 2 ms sample interval. It can miss brief peaks.
+
+The R8 DEX profiles add an annotation and prefix reader to the manifest
+consumer, then add either the full instruction visitor or the ID visitor.
+Compare rows from the same script invocation. No test APK or reference
+parser is included in these release measurements.

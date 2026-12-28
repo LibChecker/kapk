@@ -98,14 +98,17 @@ internal class DexReader(val input: BinaryInput, val size: Long) {
     }
 }
 
-internal fun BinaryReader.uleb(): Int {
+internal fun BinaryReader.uleb(): Int = unsignedLeb().checkedInt()
+
+internal fun BinaryReader.unsignedLeb(): Long {
     var value = 0L
     for (shift in 0..28 step 7) {
         val b = readU8()
+        require(shift != 28 || b <= 15) { "Invalid DEX ULEB128" }
         value = value or ((b and 127).toLong() shl shift)
-        if (b < 128) return value.checkedInt()
+        if (b < 128) return value
     }
-    throw IllegalArgumentException("Invalid DEX string length")
+    throw IllegalArgumentException("Invalid DEX ULEB128")
 }
 
 // Modified UTF-8 encodes UTF-16 code units, including surrogate pairs and C0 80 for NUL.

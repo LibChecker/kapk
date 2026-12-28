@@ -1,10 +1,16 @@
 """Measure an Android API 26 consumer with and without the kapk manifest path."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import zipfile
 import zlib
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--dex", action="store_true", help="compare DEX call graphs as well")
+parser.add_argument("--aar", default="build/outputs/aar/kapk.aar")
+args = parser.parse_args()
 
 sdk = Path(os.environ["ANDROID_HOME"])
 android = sdk / "platforms/android-36/android.jar"
@@ -42,6 +48,39 @@ reader = """
 """
 
 
+dex_view = """
+    public static Object view(io.github.libchecker.kapk.ApkArchive apk, String path,
+            kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexViewKt.openDex(apk, path, 0L,
+            new io.github.libchecker.kapk.DexLimits(), c);
+    }
+    public static Object annotations(io.github.libchecker.kapk.DexView view,
+            kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexAnnotationsKt.annotations(view,
+            new io.github.libchecker.kapk.DexAnnotationQuery(), c);
+    }
+    public static Object strings(io.github.libchecker.kapk.DexView view, String prefix,
+            kotlin.coroutines.Continuation c) throws Exception {
+        return view.stringsWithPrefix(prefix, 16384, c);
+    }
+    public static void release(io.github.libchecker.kapk.DexView view) { view.close(); }
+"""
+typed_visitor = """
+    public static Object typed(io.github.libchecker.kapk.DexView view,
+            kotlin.jvm.functions.Function1 callback, kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexCodeKt.visitInstructions(view,
+            new io.github.libchecker.kapk.DexCodeQuery(), callback, c);
+    }
+"""
+id_visitor = """
+    public static Object ids(io.github.libchecker.kapk.DexView view,
+            io.github.libchecker.kapk.DexReferenceVisitor callback, kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.DexCodeKt.visitReferenceIds(view,
+            new io.github.libchecker.kapk.DexCodeQuery(), callback, c);
+    }
+"""
+
+
 def shrink(folder, extra):
     folder.mkdir()
     src = folder / "Consumer.java"
@@ -69,7 +108,7 @@ public class Consumer {
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     kapk = root / "kapk.jar"
-    with zipfile.ZipFile("build/outputs/aar/kapk.aar") as aar:
+    with zipfile.ZipFile(args.aar) as aar:
         kapk.write_bytes(aar.read("classes.jar"))
     baseline = shrink(root / "baseline", "")
     current = shrink(root / "reader", reader)
@@ -77,3 +116,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for label, sizes in [("baseline", baseline), ("reader", current),
                          ("delta", tuple(b - a for a, b in zip(baseline, current)))]:
         print(f"{label:<16} {sizes[0]:>7} {sizes[1]:>7}")
+
+    if args.dex:
+        common = reader + dex_view
+        for label, code in [("dex-view", common), ("typed", common + typed_visitor), ("ids", common + id_visitor)]:
+            raw, compressed = shrink(root / label, code)
+            print(f"{label:<16} {raw:>7} {compressed:>7}")

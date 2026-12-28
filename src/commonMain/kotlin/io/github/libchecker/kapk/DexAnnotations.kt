@@ -23,7 +23,7 @@ data class DexAnnotation(
     val elements: Map<String, DexValue>,
 )
 
-enum class DexReferenceKind { PROTOTYPE, METHOD_HANDLE, FIELD, METHOD, ENUM }
+enum class DexReferenceKind { PROTOTYPE, METHOD_HANDLE, FIELD, METHOD, ENUM, TYPE, STRING, CALL_SITE }
 
 sealed interface DexValue {
     data class ByteValue(val value: Byte) : DexValue
