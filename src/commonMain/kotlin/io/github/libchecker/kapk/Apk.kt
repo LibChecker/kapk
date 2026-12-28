@@ -28,8 +28,11 @@ data class ApkOptions(
     val maxManifestBytes: Int = 16 * 1024 * 1024,
     val maxBufferBytes: Int = 64 * 1024 * 1024,
     val selective: Boolean = false,
+    val maxNestedApks: Int = 128,
+    val maxArchiveDepth: Int = 2,
 ) {
     init {
+        require(maxNestedApks >= 0 && maxArchiveDepth >= 0)
         require(inputBytes >= 0 && outputBytes >= 0 && maxEntries >= 0 && maxNameBytes >= 0)
         require(maxManifestBytes in 0..(16 * 1024 * 1024) && maxBufferBytes >= 0)
     }
@@ -38,11 +41,7 @@ data class ApkOptions(
 object Apk {
     /** Borrows the array for the lifetime of the archive. */
     suspend fun open(bytes: ByteArray, options: ApkOptions = ApkOptions()): ApkArchive =
-        borrow(object : RandomAccessSource {
-            override val size = bytes.size.toLong()
-            override suspend fun readAt(offset: Long, count: Int) =
-                bytes.copyOfRange(offset.toInt(), offset.toInt() + count)
-        }, options)
+        openOwned(bytes.source(), options)
 
     /** The caller closes the input. Custom inputs buffer at most maxBufferBytes per compressed range. */
     suspend fun borrow(input: RandomAccessSource, options: ApkOptions = ApkOptions()): ApkArchive =
@@ -59,17 +58,33 @@ object Apk {
         source: ArchiveSource,
         options: ApkOptions,
         budget: ReadBudget = ReadBudget(options.inputBytes, options.outputBytes),
+        depth: Int = 0,
     ): ApkArchive {
         try {
             val session = ReadSession(source, budget, pageSize = if (options.selective) 16384 else 65536)
             val zip = ZipArchive.open(session.root, options.maxEntries, options.maxNameBytes)
-            return ApkArchive(source, session, zip, options)
+            return ApkArchive(source, session, zip, options, depth)
         } catch (failure: Throwable) {
             source.close()
             if (failure is Exception) throw ApkException(failure.asIssue(), failure)
             throw failure
         }
     }
+}
+
+private fun ByteArray.source(): ArchiveSource = object : ArchiveSource {
+    override val size = this@source.size.toLong()
+    override suspend fun readAt(offset: Long, count: Int): ByteArray {
+        checkRange(size, offset, count.toLong())
+        return copyOfRange(offset.toInt(), offset.toInt() + count)
+    }
+
+    override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
+        checkRange(size, offset, count)
+        inflateBytes(this@source, offset.toInt(), count.toInt(), emit)
+    }
+
+    override fun close() = Unit
 }
 
 private class BorrowedSource(
@@ -89,7 +104,7 @@ private class BorrowedSource(
 
     override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
         if (count > limit) throw BudgetExceeded(Limit.WINDOW)
-        inflateBytes(readAt(offset, count.toInt()), emit)
+        inflateBytes(readAt(offset, count.toInt()), 0, count.toInt(), emit)
     }
 
     override fun close() = Unit
@@ -100,6 +115,7 @@ class ApkArchive internal constructor(
     internal val session: ReadSession,
     internal val zip: ZipArchive,
     internal val options: ApkOptions,
+    private val depth: Int,
 ) : AutoCloseable {
     private var closed = false
     private val identityLock = Mutex()
@@ -112,6 +128,36 @@ class ApkArchive internal constructor(
         checkOpen()
         val entry = if (options.selective) zip.find(name) else zip.index().find(name)
         return entry ?: throw ApkException(ParseIssue(IssueKind.MISSING, "Missing entry: $name"))
+    }
+
+    internal suspend fun nested(entry: ZipEntry): ApkArchive {
+        checkOpen()
+        if (depth >= options.maxArchiveDepth) throw BudgetExceeded(Limit.DEPTH)
+        val child = if (entry.method == 0) {
+            require(entry.compressedSize == entry.size)
+            if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted APK member")
+            val start = zip.dataOffset(entry)
+            // Read the underlying range directly. The child session charges the shared budget once.
+            object : ArchiveSource {
+                override val size = entry.size
+                override suspend fun readAt(offset: Long, count: Int): ByteArray {
+                    checkOpen()
+                    checkRange(size, offset, count.toLong())
+                    return source.readAt(start + offset, count)
+                }
+
+                override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
+                    checkOpen()
+                    checkRange(size, offset, count)
+                    source.inflateTo(start + offset, count, emit)
+                }
+
+                override fun close() = Unit
+            }
+        } else {
+            zip.readBytes(entry, options.maxBufferBytes).source()
+        }
+        return Apk.openOwned(child, options, session.budget, depth + 1)
     }
 
     suspend fun readEntry(name: String): ParseResult<ByteArray> = parse {
@@ -142,6 +188,7 @@ class ApkArchive internal constructor(
         closed = true
         identity = null
         resources.clear()
+        zip.clearIndex()
         session.close()
         source.close()
     }

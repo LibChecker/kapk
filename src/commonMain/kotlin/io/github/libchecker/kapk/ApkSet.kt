@@ -13,7 +13,14 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
 
     companion object {
         /** The caller retains ownership of every archive, including on validation failure. */
-        suspend fun borrow(base: ApkArchive, splits: List<ApkArchive> = emptyList()): ParseResult<ApkSet> = parse {
+        suspend fun borrow(base: ApkArchive, splits: List<ApkArchive> = emptyList()): ParseResult<ApkSet> =
+            assemble(base, splits, emptySet())
+
+        internal suspend fun assemble(
+            base: ApkArchive,
+            splits: List<ApkArchive>,
+            bundleConfigs: Set<ApkArchive>,
+        ): ParseResult<ApkSet> = parse {
             if (splits.size > 4096) throw BudgetExceeded(Limit.ENTRIES)
             suspend fun member(archive: ApkArchive): ApkMember {
                 val id = archive.readManifest(ManifestQuery.Identity).getOrThrow().identity
@@ -28,12 +35,20 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
             for (archive in splits) {
                 val child = member(archive)
                 val id = child.identity
-                require(id.packageName == identity.packageName && id.versionCode == identity.versionCode) {
+                // Bundletool 1.18.3 omits versionCodeMajor on generated configuration splits.
+                val omittedMajor = archive in bundleConfigs && id.versionCodeMajor == null &&
+                    identity.versionCodeMajor != null && id.isFeatureSplit != true &&
+                    id.versionCode == identity.versionCode?.and(0xffffffffL)
+                require(id.packageName == identity.packageName && (id.versionCode == identity.versionCode || omittedMajor)) {
                     "Mismatched split package or version"
                 }
                 val name = requireNotNull(id.splitName?.takeIf { it.isNotBlank() }) { "Unnamed split" }
                 require(named.put(name, child) == null) { "Duplicate split $name" }
             }
+            val provided = identity.splitTypes + named.values.flatMap { it.identity.splitTypes }
+            val requiredTypes = identity.requiredSplitTypes + named.values.flatMap { it.identity.requiredSplitTypes }
+            val missing = requiredTypes - provided
+            if (missing.isNotEmpty()) throw ApkException(ParseIssue(IssueKind.MISSING, "Missing split types $missing"))
             fun dependencies(id: ApkIdentity) = id.usesSplits + listOfNotNull(id.configForSplit?.takeIf { it.isNotEmpty() })
             val pending = mutableMapOf<String, Int>()
             val dependents = mutableMapOf<String, MutableList<String>>()
@@ -104,7 +119,7 @@ class ApkSet private constructor(val base: ApkMember, val splits: List<ApkMember
 
 private fun ParseIssue.at(split: String?) = copy(message = "${split ?: "base"}: $message")
 
-private fun <T> ParseResult<T>.collect(split: String?, problems: MutableList<ParseIssue>): T? = when (this) {
+internal fun <T> ParseResult<T>.collect(split: String?, problems: MutableList<ParseIssue>): T? = when (this) {
     is ParseResult.Complete -> value
     is ParseResult.Partial -> {
         problems += issues.map { it.at(split) }

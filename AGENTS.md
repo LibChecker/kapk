@@ -134,3 +134,19 @@ Run `./fixtures/generate.sh` after editing the fixture resources or manifest.
 It links the base and split APKs with AAPT2 and generates `Fixtures.kt` for
 all test targets. Check the reference dumps under `build/fixtures` and review
 any offsets used by malformed-input tests before accepting changes.
+
+Run `./fixtures/binaries.sh` with Android NDK r27 and the SDK to rebuild
+the small DEX and ARM shared objects. Compare the `dexdump` and
+`llvm-readelf` reports in `build/fixtures`. A compiler change may alter
+the build IDs or the byte offsets used by corruption tests.
+
+For the optional bundletool check, run both fixture scripts above, then
+`./fixtures/bundle.sh` with bundletool 1.18.3 on PATH or set `BUNDLETOOL`
+to its executable. Run `./gradlew jvmTest -Pkapk.bundleCheck --tests "*BundleComparison"`.
+The test compares selected paths and manifest identities with
+`bundletool extract-apks`, then queries resources, DEX and ELF across
+the selected set. Keep generated signed archives under the build directory.
+
+Bundletool can omit `versionCodeMajor` on configuration APKs. Limit this
+exception to named configuration members of a declared TOC. Explicit
+split sets and XAPK members require equal version codes.

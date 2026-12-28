@@ -115,22 +115,49 @@ entries. ELF load segment alignment needs a separate check.
 Block IDs. The result is always `NOT_VERIFIED`. Checking package metadata
 does not establish signer identity or whether the APK can be installed.
 
-## First release
+## Open an APKS or XAPK
 
-The first release targets Android, desktop JVM, macOS on Apple silicon
-(`macosArm64`), and browsers running either Kotlin/JS (`js`) or Kotlin/Wasm
-(`wasmJs`). iOS is planned for a later release.
+```kotlin
+suspend fun libraries(bytes: ByteArray): List<NativeLibrary> =
+    Apk.open(bytes).use { outer ->
+        val container = outer.container().getOrThrow()
+        val device = DeviceSpec(35, listOf("arm64-v8a"), 420, listOf("fr-CA"))
+        container.openSet(device).getOrThrow().use { opened ->
+            opened.set.nativeLibraries().getOrThrow()
+        }
+    }
+```
 
-| Question | Planned capability |
-| --- | --- |
-| What's in the APK? | List ZIP and ZIP64 entries, read stored and deflated data, and list native libraries by ABI. |
-| Which app is it? | Read the package name, split name, version, SDK declarations, and application attributes from the manifest. |
-| What does the app call itself? | Follow a label reference into `resources.arsc`, list packaged locales, and look up strings for a specific configuration. |
+The APKS reader uses `toc.pb` for variant, SDK, ABI, language, and density
+selection. For other targeting rules, inspect `container.variants` and pass
+an explicit variant number and member paths. Flat archives use `base.apk`
+and root-level `split_*.apk` files. XAPK uses `manifest.json` and the
+declared `split_apks` list. OBB files are left alone.
+
+The nested set owns the selected archives. Stored APKs use slices of the
+outer source. Deflated APKs share a cumulative buffer limit within the set.
+Neither path extracts files to disk.
+
+## Inspect DEX and ELF
+
+- `apk.dexFiles()` lists root multidex entries and header counts, including
+  logical files in DEX 041 containers. A header read does not verify the
+  entire file.
+- `apk.dexIndex("classes.dex", DexQuery(methods = true))` reads class
+  descriptors and method references. You can also request fields, strings,
+  and types. `Dex.read(bytes)` works on a standalone DEX.
+- `apk.elf(path)` and `Elf.read(bytes)` report ELF class, byte order,
+  machine, load segments, SONAME, needed libraries, and the GNU build ID.
+  Compare `loadAligned16KiB` with the library's separate ZIP alignment.
+
+Both readers use paged access for stored entries. A random-access query
+on a deflated entry needs space for its uncompressed contents. Set
+`ApkOptions.maxBufferBytes` to control that allocation.
 
 ## How a query works
 
-To read a package name in a browser, kapk will read the end of the selected
-file, locate the ZIP central directory, and find `AndroidManifest.xml`.
+To read a package name in a browser, kapk reads the end of the selected
+file, locates the ZIP central directory, and finds `AndroidManifest.xml`.
 It can then decode the manifest without loading the whole APK or reading
 the DEX files. Further queries can reuse the same archive index.
 
@@ -147,12 +174,12 @@ flowchart TD
 ```
 
 For example, if the manifest declares `android:label="@string/app_name"`,
-the manifest reader will preserve the resource ID. Callers can request
+the manifest reader preserves the resource ID. Callers can request
 the text separately. A damaged resource table should still leave the
 package name and original label reference available.
 
-## Later work
+## Scope
 
-APKS and XAPK member selection, DEX analysis, and ELF segment inspection
-are separate follow-up projects. APK installation, editing, and repackaging
-are outside the scope of kapk.
+kapk reads files. It does not install, edit, repackage, or verify the
+cryptographic signatures of APKs. DEX queries stop at references and
+declarations. The library does not execute code from the archive.

@@ -47,6 +47,10 @@ internal class ZipArchive private constructor(
         }
     }
 
+    internal fun clearIndex() {
+        complete = null
+    }
+
     suspend fun index(): EntryIndex = lock.withLock {
         val context = currentCoroutineContext()
         context.ensureActive()

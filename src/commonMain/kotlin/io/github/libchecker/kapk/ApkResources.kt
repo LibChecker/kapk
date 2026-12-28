@@ -39,11 +39,7 @@ class ApkResources internal constructor(private val archive: ApkArchive) {
         currentCoroutineContext().ensureActive()
         table?.let { return it }
         val entry = archive.entry("resources.arsc")
-        val input = if (entry.method == 0) {
-            archive.zip.storedSource(entry).binaryInput()
-        } else {
-            archive.zip.readBytes(entry, archive.options.maxBufferBytes).binaryInput()
-        }
+        val input = archive.binaryInput(entry)
         val loaded = ResourceTable.read(input, entry.size)
         currentCoroutineContext().ensureActive()
         table = loaded

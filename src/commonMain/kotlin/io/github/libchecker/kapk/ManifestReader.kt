@@ -14,6 +14,7 @@ private val componentKinds = mapOf(
 private val permissionTags = setOf("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")
 private val rootFields = setOf(
     "package", "split", "configForSplit", "versionCode", "versionCodeMajor", "versionName", "isFeatureSplit",
+    "splitTypes", "requiredSplitTypes",
 )
 
 private fun XmlEvent.Start.attr(key: String, namespace: String? = ANDROID_NAMESPACE): AndroidValue? {
@@ -154,9 +155,10 @@ internal class ManifestReader(
         val major = code("versionCodeMajor")
         val version = if (low == null && major == null) null
         else ((major ?: 0).toLong() shl 32) or ((low ?: 0).toLong() and 0xffffffffL)
+        fun types(name: String) = tag.attr(name)?.text.orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
         return ApkIdentity(
             pkg, version, tag.attr("versionName"), text("split"), text("configForSplit"),
-            tag.attr("isFeatureSplit")?.boolean, splits,
+            tag.attr("isFeatureSplit")?.boolean, splits, major, types("splitTypes"), types("requiredSplitTypes"),
         )
     }
 

@@ -31,6 +31,9 @@ data class ApkIdentity(
     val configForSplit: String?,
     val isFeatureSplit: Boolean?,
     val usesSplits: List<String>,
+    val versionCodeMajor: Int?,
+    val splitTypes: Set<String>,
+    val requiredSplitTypes: Set<String>,
 )
 
 data class SdkInfo(val min: AndroidValue?, val target: AndroidValue?, val max: AndroidValue?)

@@ -18,11 +18,25 @@ private fun sizeOf(blob: Blob): Double = js("blob.size")
 private fun bytes(blob: Blob): Promise<Int8Array> =
     js("blob.arrayBuffer().then(buffer => new Int8Array(buffer))")
 
-private fun inflater(blob: Blob): JsAny? = js("""(() => {
+private fun stream(blob: Blob): JsAny = js("blob.stream()")
+
+private fun arrayStream(count: Int, read: (Int, Int) -> Int8Array): JsAny = js("""(() => {
+    let at = 0;
+    return new ReadableStream({
+        pull(controller) {
+            if (at === count) { controller.close(); return; }
+            const n = Math.min(count - at, 8192);
+            controller.enqueue(read(at, n));
+            at += n;
+        }
+    });
+})()""")
+
+private fun inflater(input: JsAny): JsAny? = js("""(() => {
     let decoder;
     try { decoder = new DecompressionStream('deflate-raw'); }
     catch (error) { return null; }
-    return blob.stream().pipeThrough(decoder).getReader();
+    return input.pipeThrough(decoder).getReader();
 })()""")
 
 private fun next(reader: JsAny): Promise<Int8Array?> =
@@ -50,23 +64,7 @@ internal class BlobArchiveSource(private val blob: Blob) : ArchiveSource {
     }
 
     override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
-        val reader = inflater(range(offset, count))
-            ?: throw UnsupportedOperationException("DecompressionStream lacks deflate-raw support")
-        try {
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val chunk = next(reader).await() ?: break
-                var start = 0
-                while (start < chunk.length) {
-                    currentCoroutineContext().ensureActive()
-                    val length = minOf(8192, chunk.length - start)
-                    emit(ByteArray(length) { chunk[start + it] })
-                    start += length
-                }
-            }
-        } finally {
-            cancel(reader)
-        }
+        inflateStream(stream(range(offset, count)), emit)
     }
 
     override fun close() {
@@ -74,14 +72,36 @@ internal class BlobArchiveSource(private val blob: Blob) : ArchiveSource {
     }
 }
 
-private fun blobOf(bytes: Int8Array): Blob = js("new Blob([bytes])")
-
-internal actual suspend fun inflateBytes(bytes: ByteArray, emit: suspend (ByteArray) -> Unit) {
-    val data = Int8Array(bytes.size)
-    val context = currentCoroutineContext()
-    for (i in bytes.indices) {
-        if (i % 8192 == 0) context.ensureActive()
-        data[i] = bytes[i]
+internal actual suspend fun inflateBytes(
+    bytes: ByteArray,
+    offset: Int,
+    count: Int,
+    emit: suspend (ByteArray) -> Unit,
+) {
+    val input = arrayStream(count) { start, n ->
+        val data = Int8Array(n)
+        for (i in 0 until n) data[i] = bytes[offset + start + i]
+        data
     }
-    BlobArchiveSource(blobOf(data)).use { it.inflateTo(0, it.size, emit) }
+    inflateStream(input, emit)
+}
+
+private suspend fun inflateStream(input: JsAny, emit: suspend (ByteArray) -> Unit) {
+    val reader = inflater(input)
+        ?: throw UnsupportedOperationException("DecompressionStream lacks deflate-raw support")
+    try {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val chunk = next(reader).await() ?: break
+            var start = 0
+            while (start < chunk.length) {
+                currentCoroutineContext().ensureActive()
+                val length = minOf(8192, chunk.length - start)
+                emit(ByteArray(length) { chunk[start + it] })
+                start += length
+            }
+        }
+    } finally {
+        cancel(reader)
+    }
 }

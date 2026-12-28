@@ -9,6 +9,7 @@ import okio.ForwardingSource
 import okio.Inflater
 import okio.Path
 import okio.Source
+import okio.Timeout
 import okio.inflate
 import okio.use
 
@@ -50,8 +51,27 @@ internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : ArchiveSo
 
 internal expect fun endOfCompressedInput(): Long
 
-internal actual suspend fun inflateBytes(bytes: ByteArray, emit: suspend (ByteArray) -> Unit) {
-    Buffer().write(bytes).inflateRaw(bytes.size.toLong(), emit)
+internal actual suspend fun inflateBytes(
+    bytes: ByteArray,
+    offset: Int,
+    count: Int,
+    emit: suspend (ByteArray) -> Unit,
+) {
+    val input = object : Source {
+        private var position = offset
+
+        override fun read(sink: Buffer, byteCount: Long): Long {
+            val n = minOf(byteCount, (offset + count - position).toLong()).toInt()
+            if (n == 0) return -1
+            sink.write(bytes, position, n)
+            position += n
+            return n.toLong()
+        }
+
+        override fun timeout() = Timeout.NONE
+        override fun close() = Unit
+    }
+    input.inflateRaw(count.toLong(), emit)
 }
 
 private suspend fun Source.inflateRaw(count: Long, emit: suspend (ByteArray) -> Unit) {

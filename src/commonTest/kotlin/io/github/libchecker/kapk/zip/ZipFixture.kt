@@ -18,7 +18,15 @@ internal class Member(
     val signedDescriptor: Boolean = true,
     val payload: ByteArray? = null,
 ) {
-    val body = payload ?: if (method == 8) "cb48cdc9c90700".hexToByteArray() else "hello".encodeToByteArray()
+    val body = when {
+        method == 8 && payload != null -> {
+            require(payload.size <= 65535)
+            byteArrayOf(1) + u16(payload.size) + u16(payload.size.inv()) + payload
+        }
+        payload != null -> payload
+        method == 8 -> "cb48cdc9c90700".hexToByteArray()
+        else -> "hello".encodeToByteArray()
+    }
     private val crc = u32(if (payload == null) 0x3610a686 else Crc32().apply { update(payload) }.value)
     private val plainSize = payload?.size?.toLong() ?: 5L
     private val sizes = u32(body.size.toLong()) + u32(plainSize)
