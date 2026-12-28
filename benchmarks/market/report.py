@@ -44,11 +44,14 @@ def read_log(path, mode, runtime):
     require(inputs and done == inputs.keys() == evidence.keys(), f"Incomplete inputs in {path}")
     if mode == "archive":
         cases = ARCHIVE_CASES
+    elif mode == "mixed":
+        cases = ("mixed",)
     else:
         cases = DEX_CASES if runtime == "jvm" else ("markers",)
     require(times.keys() == io.keys() == {(key, case) for key in done for case in cases}, path)
     for index, row in times.items():
-        require((row["warm"], row["n"]) == ((7, 31) if mode == "archive" else (3, 21)), index)
+        expected = {"archive": (7, 31), "dex": (3, 21), "mixed": (3, 11)}
+        require((row["warm"], row["n"]) == expected[mode], index)
         require(0 < row["p50ns"] <= row["p95ns"] and min(row.values()) >= 0, index)
         counts = io[index]
         require(0 <= counts["read"] <= counts["charged"] and counts["inflated"] >= 0, index)
@@ -60,10 +63,11 @@ def read_log(path, mode, runtime):
     return inputs, evidence, io, times
 
 
-def report(directory):
+def report(directory, mixed_only=False):
     rows = []
     inputs = None
-    for mode in ("archive", "dex"):
+    modes = ("mixed",) if mixed_only else ("archive", "dex")
+    for mode in modes:
         reference = None
         for runtime in ("android", "jvm"):
             current, evidence, io, times = read_log(directory / f"{runtime}-{mode}.log", mode, runtime)
@@ -78,7 +82,7 @@ def report(directory):
                 for key in current:
                     require(io[key, "parallel"]["inflated"] == io[key, "markers"]["inflated"], key)
             for key in sorted(current):
-                for case in ARCHIVE_CASES + DEX_CASES:
+                for case in ARCHIVE_CASES + DEX_CASES + ("mixed",):
                     if (key, case) not in times:
                         continue
                     t, b = times[key, case], io[key, case]
@@ -94,4 +98,6 @@ def report(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    report(parser.parse_args().directory)
+    parser.add_argument("--mixed", action="store_true", help="validate and emit only mixed DEX scans")
+    args = parser.parse_args()
+    report(args.directory, args.mixed)

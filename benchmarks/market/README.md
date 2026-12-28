@@ -6,6 +6,9 @@ in nanoseconds, median allocation, sampled heap growth, file reads,
 budget charges and inflated bytes. [Native and browser timings](portable/results.csv)
 cover the overview query. The APKs stay outside version control.
 
+For the [mixed DEX and Web comparisons](comparisons.md), we used
+separate paired builds to isolate the two changes.
+
 ## Inputs
 
 | APK | Package | Version code | Bytes | ZIP entries | Root DEX | Classes | Native libraries | Components |
@@ -29,17 +32,19 @@ visibility requests. They do not count as declared components.
 
 ## Method
 
-The library was built from `b61e484`. The Pixel 9a ran Android 17 (API 37)
+The library was built from `141c168`. The Pixel 9a ran Android 17 (API 37)
 with a 256 MiB ART heap. The same debug test APK supplied the runner
-for both passes. Its SHA-256 was
-`199f35113f504f862fb84793f066c2a3c179b79ffa7b4254d3c8fdef8474eaa7`.
+for the archive and marker passes. Its SHA-256 was
+`496ae5236dd12bfb78562dc6c8c7f1707d29469ebcf6956172bc2d0f5a536c1c`.
+The separate mixed-query runner used the same library. Its test APK
+had SHA-256 `41432b789be7cd908c586ca2ef2f9e2cc0d5eccce63a35ec789c8175200fd9ec`.
 Android's `app_process` read each file directly from shared storage.
 The Mac used local copies on an M2 Pro with 32 GiB of memory, macOS
 27.3 and an OpenJDK 17.0.11 test worker with a 1 GiB heap. Both runners
 hashed the inputs before timing and ran with warm file caches. Startup,
 installation and transfers are outside the timing window.
 
-The suite requires complete results. It compares every timed value
+The suite requires complete results. It compares archive and marker values
 with an untimed reference, including the order of files and matches.
 Java's `ZipFile` supplies independent ZIP entry counts, DEX paths,
 class counts, native library paths and manifest bytes. The manifest
@@ -66,9 +71,16 @@ DEX coverage and byte counters across runtimes.
   per-entry buffer limit. The desktop JVM runner compares the complete
   serial and two-worker scan results. The Android runner uses serial
   reads. A pool hit alone does not establish an instruction reference.
+- **Mixed** runs the [annotation and instruction query](comparisons.md#dex-projection)
+  serially with the same 512 MiB output limit. The preflight compares
+  the full result twice and checks the DEX headers. It retains the hash
+  only, so a large reference list does not stay live during timed reads.
+  It checks the hash after stopping each timer. The [mixed CSV](mixed.csv)
+  reports 3 warmups and 11 samples per APK and runtime. At that sample
+  count P95 is the maximum observed latency.
 
 The seven archive operations alternate direction and rotate the starting
-position. Each gets 7 warmups and 31 samples. The DEX pass uses 3 warmups
+position. Each gets 7 warmups and 31 samples. The marker pass uses 3 warmups
 and 21 samples per variant. The JVM alternates serial and parallel order.
 P50 and P95 use nearest ranks. Scheduling, garbage collection and timer
 overhead can affect short queries and high percentiles.
@@ -104,19 +116,19 @@ metric measures retained memory or process RSS.
 
 | APK | Runtime | Identity | Basic | Full | Indexed | Overview | DEX serial | DEX parallel |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| WeChat | Pixel 9a | 5.5 / 5.6 | 5.5 / 5.6 | 11.0 / 11.1 | 17.2 / 17.4 | 10.5 / 10.5 | 25.4 / 25.6 | n/a |
+| WeChat | Pixel 9a | 5.5 / 5.6 | 5.5 / 5.6 | 11.1 / 11.1 | 17.2 / 17.3 | 10.5 / 10.5 | 25.4 / 25.6 | n/a |
 | QQ | Pixel 9a | 5.2 / 5.2 | 5.2 / 5.3 | 9.1 / 9.1 | 25.9 / 26.0 | 11.9 / 12.0 | 37.6 / 37.7 | n/a |
-| Douyin | Pixel 9a | 8.9 / 8.9 | 8.9 / 9.0 | 15.1 / 15.2 | 31.4 / 31.6 | 16.3 / 16.3 | 40.7 / 40.8 | n/a |
-| Bilibili | Pixel 9a | 4.2 / 4.3 | 4.2 / 4.3 | 7.7 / 7.7 | 19.7 / 19.8 | 10.6 / 10.6 | 29.6 / 29.7 | n/a |
-| WeChat | Mac JVM | 5.1 / 6.0 | 5.1 / 6.0 | 10.7 / 11.8 | 18.2 / 18.9 | 9.6 / 10.4 | 26.2 / 21.1 | 39.7 / 33.1 |
-| QQ | Mac JVM | 4.6 / 5.0 | 4.7 / 5.0 | 8.5 / 9.0 | 28.1 / 24.5 | 10.3 / 10.7 | 39.5 / 40.8 | 54.0 / 45.1 |
-| Douyin | Mac JVM | 8.0 / 9.0 | 8.0 / 9.0 | 14.4 / 15.0 | 33.8 / 34.6 | 14.4 / 14.9 | 42.2 / 29.8 | 53.9 / 35.3 |
-| Bilibili | Mac JVM | 3.9 / 4.0 | 3.9 / 4.0 | 7.3 / 7.9 | 20.9 / 21.1 | 9.5 / 9.9 | 30.5 / 25.5 | 43.8 / 35.2 |
+| Douyin | Pixel 9a | 8.9 / 8.9 | 8.9 / 9.0 | 15.1 / 15.2 | 31.4 / 31.6 | 16.3 / 16.3 | 41.0 / 41.1 | n/a |
+| Bilibili | Pixel 9a | 4.2 / 4.3 | 4.2 / 4.3 | 7.7 / 7.7 | 19.7 / 19.8 | 10.6 / 10.6 | 29.6 / 29.8 | n/a |
+| WeChat | Mac JVM | 5.1 / 6.0 | 5.1 / 6.0 | 10.7 / 11.7 | 18.2 / 18.8 | 9.6 / 10.3 | 26.2 / 22.3 | 39.7 / 33.5 |
+| QQ | Mac JVM | 4.6 / 5.0 | 4.7 / 5.0 | 8.5 / 9.0 | 28.1 / 28.9 | 10.3 / 10.9 | 39.5 / 40.8 | 54.1 / 55.8 |
+| Douyin | Mac JVM | 8.0 / 9.0 | 8.0 / 9.0 | 14.4 / 15.0 | 33.8 / 34.7 | 14.4 / 14.9 | 42.3 / 30.0 | 53.9 / 35.2 |
+| Bilibili | Mac JVM | 3.9 / 4.0 | 3.9 / 4.0 | 7.3 / 7.8 | 20.9 / 21.4 | 9.5 / 9.7 | 30.5 / 31.9 | 43.8 / 46.6 |
 
 ART reports process-wide allocations in blocks. A zero median can include
 small allocations. The JVM uses the test thread for archive operations
-and sums live thread counters for both DEX variants so worker allocations
-are included. Thread churn can add noise. Compare like operations on
+and mixed queries. It sums live thread counters for both marker variants
+to include worker allocations. Thread churn can add noise. Compare like operations on
 the same runtime. The DEX batch projects markers and one class group.
 Queries that retain many annotations or scan method bodies have different
 allocation costs.
@@ -139,18 +151,18 @@ and compilation settings differ between targets.
 
 | Target | APK | Indexed ms | Overview ms | P50 change |
 | --- | --- | ---: | ---: | ---: |
-| macOS arm64 | WeChat | 110.42 / 112.79 | 69.52 / 70.66 | -37.0% |
-| macOS arm64 | QQ | 183.07 / 186.79 | 95.81 / 97.12 | -47.7% |
-| macOS arm64 | Douyin | 218.59 / 224.30 | 125.31 / 129.54 | -42.7% |
-| macOS arm64 | Bilibili | 122.88 / 126.35 | 67.96 / 69.28 | -44.7% |
-| Chrome JS | WeChat | 130.80 / 137.50 | 119.40 / 127.60 | -8.7% |
-| Chrome JS | QQ | 191.70 / 216.90 | 149.70 / 165.40 | -21.9% |
-| Chrome JS | Douyin | 244.40 / 271.70 | 193.10 / 212.50 | -21.0% |
-| Chrome JS | Bilibili | 151.30 / 172.90 | 122.80 / 137.80 | -18.8% |
-| Chrome Wasm | WeChat | 152.30 / 167.00 | 131.80 / 144.00 | -13.5% |
-| Chrome Wasm | QQ | 206.00 / 220.90 | 170.10 / 184.90 | -17.4% |
-| Chrome Wasm | Douyin | 259.40 / 306.20 | 228.60 / 242.00 | -11.9% |
-| Chrome Wasm | Bilibili | 164.70 / 170.10 | 144.30 / 155.10 | -12.4% |
+| macOS arm64 | WeChat | 110.02 / 112.11 | 68.77 / 69.60 | -37.5% |
+| macOS arm64 | QQ | 183.11 / 186.19 | 95.09 / 96.50 | -48.1% |
+| macOS arm64 | Douyin | 215.31 / 228.91 | 123.94 / 133.98 | -42.4% |
+| macOS arm64 | Bilibili | 123.62 / 140.13 | 67.99 / 75.71 | -45.0% |
+| Chrome JS | WeChat | 105.60 / 143.70 | 85.40 / 89.60 | -19.1% |
+| Chrome JS | QQ | 149.00 / 181.80 | 109.70 / 113.40 | -26.4% |
+| Chrome JS | Douyin | 183.50 / 222.40 | 143.20 / 154.40 | -22.0% |
+| Chrome JS | Bilibili | 118.00 / 146.60 | 88.30 / 99.50 | -25.2% |
+| Chrome Wasm | WeChat | 106.70 / 121.90 | 89.00 / 92.00 | -16.6% |
+| Chrome Wasm | QQ | 144.40 / 163.80 | 110.40 / 121.10 | -23.5% |
+| Chrome Wasm | Douyin | 181.80 / 201.10 | 147.10 / 173.20 | -19.1% |
+| Chrome Wasm | Bilibili | 120.10 / 125.20 | 90.70 / 92.30 | -24.5% |
 
 To repeat the portable comparison, include `portable/OverviewComparison.kt`
 in a Kotlin test source set. Call `assess(key) { Apk.open(path) }` on
@@ -161,24 +173,23 @@ Use the first 12 characters of the sample hash as `key`. The
 
 ## Comparison with the previous build
 
-These P50 values use the same APK hashes, devices and sample counts
-as the results in `90e27cb:benchmarks/market/results.csv`.
-The earlier overview built a full ZIP index. The new one uses the same
-fields with a filtered scan. Both DEX columns run the serial marker
-query. The prior JVM allocation counter covered the test thread only.
-The runs were separate, so small timing changes can reflect system load.
-See the main README for the interleaved comparisons within one build.
+The prior measurements are in `e23973d:benchmarks/market/results.csv`.
+Both builds use a filtered overview and the same serial DEX table query.
+The marker workload has no annotation projection. Use the
+[mixed query](comparisons.md#dex-projection) to measure that change.
+These results come from separate runs on the same samples and hardware.
+System load and GC can move timings in either direction.
 
 | Runtime | APK | Overview before / after ms | P50 change | DEX before / after s | P50 change | DEX allocated before / after MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Pixel 9a | WeChat | 59.93 / 15.51 | -74.1% | 1.46 / 0.62 | -57.6% | 404.3 / 25.4 |
-| Pixel 9a | QQ | 102.85 / 19.83 | -80.7% | 3.33 / 1.36 | -59.1% | 940.4 / 37.6 |
-| Pixel 9a | Douyin | 129.05 / 27.17 | -78.9% | 3.64 / 1.45 | -60.2% | 996.5 / 40.7 |
-| Pixel 9a | Bilibili | 73.50 / 15.84 | -78.5% | 2.73 / 0.97 | -64.5% | 704.9 / 29.6 |
-| Mac JVM | WeChat | 15.02 / 8.81 | -41.4% | 1.20 / 0.64 | -46.9% | 381.1 / 26.2 |
-| Mac JVM | QQ | 19.09 / 9.11 | -52.3% | 2.73 / 1.40 | -48.8% | 889.8 / 39.5 |
-| Mac JVM | Douyin | 25.31 / 12.58 | -50.3% | 2.98 / 1.58 | -47.2% | 942.9 / 42.2 |
-| Mac JVM | Bilibili | 14.55 / 7.82 | -46.2% | 2.01 / 1.02 | -49.2% | 665.2 / 30.5 |
+| Pixel 9a | WeChat | 15.51 / 16.30 | +5.1% | 0.62 / 0.62 | +0.9% | 25.4 / 25.4 |
+| Pixel 9a | QQ | 19.83 / 20.69 | +4.3% | 1.36 / 1.36 | +0.1% | 37.6 / 37.6 |
+| Pixel 9a | Douyin | 27.17 / 24.96 | -8.1% | 1.45 / 1.46 | +0.3% | 40.7 / 41.0 |
+| Pixel 9a | Bilibili | 15.84 / 15.16 | -4.3% | 0.97 / 0.96 | -1.4% | 29.6 / 29.6 |
+| Mac JVM | WeChat | 8.81 / 8.64 | -1.8% | 0.64 / 0.63 | -1.1% | 26.2 / 26.2 |
+| Mac JVM | QQ | 9.11 / 9.12 | +0.1% | 1.40 / 1.38 | -1.4% | 39.5 / 39.5 |
+| Mac JVM | Douyin | 12.58 / 12.61 | +0.2% | 1.58 / 1.55 | -1.9% | 42.2 / 42.3 |
+| Mac JVM | Bilibili | 7.82 / 8.01 | +2.4% | 1.02 / 1.00 | -1.5% | 30.5 / 30.5 |
 
 ## Reproduce the Android and JVM runs
 
@@ -200,16 +211,17 @@ done
 adb -s "$ANDROID_SERIAL" install -r -t build/outputs/apk/androidTest/kapk-androidTest.apk
 pkg=io.github.libchecker.kapk.test
 apk=$(adb -s "$ANDROID_SERIAL" shell pm path "$pkg" | sed 's/^package://')
-for mode in archive dex; do
+for mode in archive dex mixed; do
     adb -s "$ANDROID_SERIAL" shell "CLASSPATH=$apk app_process /system/bin io.github.libchecker.kapk.MarketMain $mode $*" \
         > "$out/logs/android-$mode.log"
     ./gradlew jvmTest --rerun --tests '*MarketTest' "-Pkapk.marketBenchmark=$mode" \
         --console=plain > "$out/logs/jvm-$mode.log"
 done
 python3 benchmarks/market/report.py "$out/logs" > "$out/results.csv"
+python3 benchmarks/market/report.py "$out/logs" --mixed > "$out/mixed.csv"
 ```
 
-Use `probe` as the mode for an untimed correctness check. Compare the
+Use `probe` for untimed archive and marker checks. Compare the
 `MARKET done` lines with the expected input count. Each file name on
 the device must have a unique basename when downloading into one folder.
 The Android runner uses the shell's file access. The samples stay out

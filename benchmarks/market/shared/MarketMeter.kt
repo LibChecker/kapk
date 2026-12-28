@@ -79,6 +79,7 @@ private suspend fun peakHeap(block: suspend () -> Unit): Long {
 internal class MarketCase(
     val name: String,
     val expected: Any,
+    val normalize: (Any) -> Any = { it },
     val read: suspend () -> Any,
 )
 
@@ -102,7 +103,7 @@ internal suspend fun measure(
             val actual = case.read()
             val elapsed = System.nanoTime() - start
             val delta = allocated() - before
-            check(actual == case.expected) { "Result changed for $key ${case.name}" }
+            check(case.normalize(actual) == case.expected) { "Result changed for $key ${case.name}" }
             if (round >= warmups) {
                 latency[index][round - warmups] = elapsed
                 allocation[index][round - warmups] = delta
@@ -112,7 +113,7 @@ internal suspend fun measure(
     for ((index, case) in cases.withIndex()) {
         val times = latency[index].sorted()
         val bytes = allocation[index].sorted()
-        val peak = peakHeap { check(case.read() == case.expected) }
+        val peak = peakHeap { check(case.normalize(case.read()) == case.expected) }
         println("MARKET time $key ${case.name} warm=$warmups n=$samples " +
             "p50ns=${times[samples / 2]} p95ns=${times[(samples * 95 - 1) / 100]} " +
             "alloc=${bytes[samples / 2]} heap=$peak")

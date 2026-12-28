@@ -34,6 +34,39 @@ private val markerQuery = dexScanQuery {
     stringPrefix("~~D8{")
 }
 
+private val mixedQuery = dexScanQuery {
+    group("encoding") { string("UTF-8") }
+    group("method") { calls("java.lang.String", "equals", "java.lang.Object") }
+    group("sameClass") {
+        classPrefix("androidx.")
+        string("UTF-8")
+        calls("java.lang.String", "getBytes", "java.lang.String")
+    }
+    annotations("kotlin.Metadata") { elements("mv") }
+    stringPrefix("~~D8{")
+    stringPrefix("~~R8{")
+}
+
+// Returning just the digest lets the GC reclaim the reference graph before the timed run.
+private suspend fun mixedReference(file: File, key: String, options: ApkOptions): Int {
+    val headers = Apk.open(file).use { it.dexFiles().getOrThrow() }
+    val meter = ReadMeter()
+    val result = meter.open(file, options).use { apk ->
+        val scan = apk.scanDex(mixedQuery).getOrThrow()
+        val budget = apk.session.budget
+        println("MARKET io $key mixed read=${meter.bytes} charged=${options.inputBytes - budget.inputLeft} " +
+            "inflated=${options.outputBytes - budget.outputLeft} mid=${meter.midpointReads} worker=0")
+        scan
+    }
+    check(result.files.map { it.file } == headers && !result.visited.stopped)
+    check(result == Apk.open(file, options).use { it.scanDex(mixedQuery).getOrThrow() })
+    val files = result.files
+    println("MARKET scan $key dex=${files.size} groups=${result.matchedGroups.sorted().joinToString(",")} " +
+        "classes=${files.sumOf { it.result.traversal.classes }} methods=${files.sumOf { it.result.traversal.methods }} " +
+        "instructions=${files.sumOf { it.result.traversal.instructions }} annotations=${files.sumOf { it.result.annotations.size }}")
+    return result.hashCode()
+}
+
 private class MarketInput(val file: File, val key: String) {
     val cases = mutableListOf<MarketCase>()
 
@@ -105,7 +138,7 @@ internal fun runMarket(
     parallel: (suspend ApkArchive.(DexScanQuery) -> DexArchiveResult)? = null,
     allocated: () -> Long,
 ) = runBlocking {
-    require(mode in setOf("probe", "archive", "dex") && files.isNotEmpty())
+    require(mode in setOf("probe", "archive", "dex", "mixed") && files.isNotEmpty())
     println("MARKET env mode=$mode vm=${System.getProperty("java.vm.name")} version=${System.getProperty("java.version")} " +
         "heap=${Runtime.getRuntime().maxMemory()}")
     for (file in files) {
@@ -113,6 +146,17 @@ internal fun runMarket(
         val hash = file.sha256()
         val key = hash.take(12)
         println("MARKET input $key bytes=${file.length()} sha256=$hash")
+        if (mode == "mixed") {
+            val options = ApkOptions(outputBytes = 512L * 1024 * 1024)
+            val digest = mixedReference(file, key, options)
+            val case = MarketCase("mixed", digest, { value -> value.hashCode() }) {
+                Apk.open(file, options).use { it.scanDex(mixedQuery).getOrThrow() }
+            }
+            Runtime.getRuntime().gc()
+            measure(key, listOf(case), 3, 11, allocated)
+            println("MARKET done $key")
+            continue
+        }
         val input = MarketInput(file, key)
         if (mode != "dex") {
             val selective = ApkOptions(selective = true)
