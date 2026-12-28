@@ -5,7 +5,8 @@ The prototype scans ZIP32 and ZIP64 directories in files and browser blobs.
 It can retain a reusable index, read stored and deflated entries, and
 verify their size and CRC. Nested ranges share input and output limits.
 The binary XML reader emits namespace, element, and text events.
-Manifest queries and resource resolution are still in development.
+Manifest queries cover identity, SDK levels, application attributes,
+permissions, features, components, intent filters, and metadata.
 No artifact has been published.
 
 The first planned consumer is [LibChecker](https://github.com/LibChecker/LibChecker).
@@ -28,6 +29,36 @@ ANDROID_SERIAL="<serial>" ./gradlew connectedAndroidDeviceTest
 Replace `<serial>` with the device serial. The two browser tasks run the
 same fixtures in headless Chrome. See [AGENTS.md](AGENTS.md) for the
 source set layout and verification requirements.
+
+## Read a manifest
+
+Call the suspending API from a coroutine. Use `Apk.open(bytes)` on any
+target, `Apk.open(path)` on local platforms, or `Apk.open(file)` with a
+browser File or Blob. Run blocking file access on a worker thread.
+
+```kotlin
+import io.github.libchecker.kapk.*
+
+suspend fun componentNames(bytes: ByteArray): List<String> =
+    Apk.open(bytes).use { apk ->
+        val manifest = apk.readManifest(ManifestQuery.Full).getOrThrow()
+        manifest.components.orEmpty().map { it.qualifiedName }
+    }
+```
+
+`Apk.inspect(bytes)` scans for the manifest without retaining an index.
+For repeated queries, keep the archive open. `ManifestQuery.Identity`
+skips component and permission values. A null list means the section
+was omitted. An empty list in a complete result means no declarations.
+
+Check `ParseResult.Partial` before relying on a negative result. It contains
+the available data and a list of issues. `getOrThrow()` accepts only complete
+results. Opening an invalid archive throws `ApkException`. Cancellation
+propagates to the caller.
+
+`Apk.borrow(source)` leaves a custom `RandomAccessSource` open. Keep its
+contents stable. Custom sources buffer compressed ranges up to
+`ApkOptions.maxBufferBytes`. File and Blob adapters stream those ranges.
 
 ## Read compiled XML
 
@@ -79,8 +110,8 @@ package name and original label reference available.
 
 ## Later work
 
-The next milestone covers component and permission declarations, explicit
-base and split APK sets, native library offsets, and signing block inspection.
+Later milestones cover resource resolution, explicit base and split APK
+sets, native library offsets, and signing block inspection.
 Finding a signing block alone cannot establish that a signature is valid.
 
 APKS and XAPK member selection, DEX analysis, and ELF segment inspection

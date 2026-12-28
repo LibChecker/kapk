@@ -16,12 +16,14 @@ internal class Member(
     val offsetOnly: Boolean = false,
     val extra: ByteArray = byteArrayOf(),
     val signedDescriptor: Boolean = true,
+    val payload: ByteArray? = null,
 ) {
-    val body = if (method == 8) "cb48cdc9c90700".hexToByteArray() else "hello".encodeToByteArray()
-    private val crc = u32(0x3610a686)
-    private val sizes = u32(body.size.toLong()) + u32(5)
+    val body = payload ?: if (method == 8) "cb48cdc9c90700".hexToByteArray() else "hello".encodeToByteArray()
+    private val crc = u32(if (payload == null) 0x3610a686 else Crc32().apply { update(payload) }.value)
+    private val plainSize = payload?.size?.toLong() ?: 5L
+    private val sizes = u32(body.size.toLong()) + u32(plainSize)
     private val fields = u16(if (wide || offsetOnly) 45 else 20) + u16(flags) + u16(method) + u32(0)
-    private val zipSizes = u64(5) + u64(body.size.toLong())
+    private val zipSizes = u64(plainSize) + u64(body.size.toLong())
     private val descriptor = flags and 8 != 0
 
     fun local(): ByteArray {
@@ -32,7 +34,7 @@ internal class Member(
             u16(name.size) + u16(extra.size) + name + extra
         if (!descriptor) return header + body
         return header + body + (if (signedDescriptor) u32(0x08074b50) else byteArrayOf()) +
-            crc + (if (wide) u64(body.size.toLong()) + u64(5) else sizes)
+            crc + (if (wide) u64(body.size.toLong()) + u64(plainSize) else sizes)
     }
 
     fun central(offset: Long): ByteArray {

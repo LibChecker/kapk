@@ -1,5 +1,8 @@
 package io.github.libchecker.kapk.zip
 
+import io.github.libchecker.kapk.ApkException
+import io.github.libchecker.kapk.IssueKind
+import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.io.BoundedSource
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
@@ -169,6 +172,8 @@ internal class ZipArchive private constructor(
             source.inflateTo(dataOffset(entry), entry.compressedSize, ::consume)
         }
         currentCoroutineContext().ensureActive()
-        require(delivered == entry.size && crc.value == entry.crc32) { "ZIP size or CRC mismatch" }
+        if (delivered != entry.size || crc.value != entry.crc32) {
+            throw ApkException(ParseIssue(IssueKind.INTEGRITY, "ZIP size or CRC mismatch"))
+        }
     }
 }

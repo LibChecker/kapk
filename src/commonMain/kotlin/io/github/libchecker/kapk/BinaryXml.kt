@@ -55,6 +55,13 @@ object BinaryXml {
         bytes: ByteArray,
         include: (depth: Int, element: XmlName, attribute: XmlName) -> Boolean = { _, _, _ -> true },
         onEvent: (XmlEvent) -> Unit,
+    ) = decode(bytes, include, null, onEvent)
+
+    internal suspend fun decode(
+        bytes: ByteArray,
+        include: (Int, XmlName, XmlName) -> Boolean,
+        invalidValue: ((XmlName, Long) -> Unit)?,
+        onEvent: (XmlEvent) -> Unit,
     ) {
         if (bytes.size > 16 * 1024 * 1024) throw BudgetExceeded(Limit.WINDOW)
         val input = bytes.binaryInput()
@@ -122,8 +129,20 @@ object BinaryXml {
                                 val key = field.readU32Le()
                                 val attr = XmlName(ns, strings.get(key))
                                 if (include(depth, name, attr)) {
-                                    val raw = strings.optional(field.readU32Le())
-                                    val value = field.typedValue(strings)
+                                    val raw: String?
+                                    val value: AndroidValue
+                                    try {
+                                        raw = strings.optional(field.readU32Le())
+                                        value = field.typedValue(strings)
+                                    } catch (e: Exception) {
+                                        // The attribute stride is known. A bad optional value cannot
+                                        // move the cursor into another attribute or sibling element.
+                                        if (depth == 0 || invalidValue == null ||
+                                            (e !is IllegalArgumentException && e !is CharacterCodingException)
+                                        ) throw e
+                                        invalidValue(attr, line)
+                                        return@repeat
+                                    }
                                     val id = resourceMap?.takeIf { key < it.size / 4 }?.run {
                                         seek(key.toInt() * 4)
                                         readU32Le().toInt()

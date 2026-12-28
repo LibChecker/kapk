@@ -1,0 +1,25 @@
+@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+
+package io.github.libchecker.kapk
+
+import kotlinx.coroutines.test.runTest
+import org.khronos.webgl.Int8Array
+import org.khronos.webgl.set
+import org.w3c.files.Blob
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+private fun file(data: Int8Array): Blob = js("new File([data], 'test.apk')")
+
+class WebApkTest {
+    @Test
+    fun opensBrowserFileAsBlob() = runTest {
+        val bytes = baseApk()
+        val data = Int8Array(bytes.size)
+        for (i in bytes.indices) data[i] = bytes[i]
+        Apk.open(file(data)).use { apk ->
+            val manifest = apk.readManifest().getOrThrow()
+            assertEquals("dev.kapk.fixture", manifest.identity.packageName)
+        }
+    }
+}

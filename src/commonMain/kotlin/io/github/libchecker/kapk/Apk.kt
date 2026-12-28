@@ -1,0 +1,138 @@
+package io.github.libchecker.kapk
+
+import io.github.libchecker.kapk.io.ArchiveSource
+import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.Limit
+import io.github.libchecker.kapk.io.ReadBudget
+import io.github.libchecker.kapk.io.ReadSession
+import io.github.libchecker.kapk.io.checkRange
+import io.github.libchecker.kapk.io.inflateBytes
+import io.github.libchecker.kapk.zip.AmbiguousEntry
+import io.github.libchecker.kapk.zip.ZipArchive
+import io.github.libchecker.kapk.zip.ZipEntry
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** The source must return exactly count bytes and remain unchanged until the archive closes. */
+interface RandomAccessSource {
+    val size: Long
+    suspend fun readAt(offset: Long, count: Int): ByteArray
+}
+
+data class ApkOptions(
+    val inputBytes: Long = 512L * 1024 * 1024,
+    val outputBytes: Long = 256L * 1024 * 1024,
+    val maxEntries: Int = 250_000,
+    val maxNameBytes: Long = 16L * 1024 * 1024,
+    val maxManifestBytes: Int = 16 * 1024 * 1024,
+    val maxBufferBytes: Int = 64 * 1024 * 1024,
+    val selective: Boolean = false,
+) {
+    init {
+        require(inputBytes >= 0 && outputBytes >= 0 && maxEntries >= 0 && maxNameBytes >= 0)
+        require(maxManifestBytes in 0..(16 * 1024 * 1024) && maxBufferBytes >= 0)
+    }
+}
+
+object Apk {
+    /** Borrows the array for the lifetime of the archive. */
+    suspend fun open(bytes: ByteArray, options: ApkOptions = ApkOptions()): ApkArchive =
+        borrow(object : RandomAccessSource {
+            override val size = bytes.size.toLong()
+            override suspend fun readAt(offset: Long, count: Int) =
+                bytes.copyOfRange(offset.toInt(), offset.toInt() + count)
+        }, options)
+
+    /** The caller closes the input. Custom inputs buffer at most maxBufferBytes per compressed range. */
+    suspend fun borrow(input: RandomAccessSource, options: ApkOptions = ApkOptions()): ApkArchive =
+        openOwned(BorrowedSource(input, options.maxBufferBytes), options)
+
+    suspend fun inspect(bytes: ByteArray, options: ApkOptions = ApkOptions()): ParseResult<ApkManifest> =
+        try {
+            open(bytes, options.copy(selective = true)).use { it.readManifest() }
+        } catch (e: ApkException) {
+            ParseResult.Failure(e.issue)
+        }
+
+    internal suspend fun openOwned(
+        source: ArchiveSource,
+        options: ApkOptions,
+        budget: ReadBudget = ReadBudget(options.inputBytes, options.outputBytes),
+    ): ApkArchive {
+        try {
+            val session = ReadSession(source, budget)
+            val zip = ZipArchive.open(session.root, options.maxEntries, options.maxNameBytes)
+            return ApkArchive(source, session, zip, options)
+        } catch (failure: Throwable) {
+            source.close()
+            if (failure is Exception) throw ApkException(failure.asIssue(), failure)
+            throw failure
+        }
+    }
+}
+
+private class BorrowedSource(
+    private val input: RandomAccessSource,
+    private val limit: Int,
+) : ArchiveSource {
+    private val lock = Mutex()
+    override val size = input.size
+
+    override suspend fun readAt(offset: Long, count: Int): ByteArray = lock.withLock {
+        currentCoroutineContext().ensureActive()
+        checkRange(size, offset, count.toLong())
+        input.readAt(offset, count).also {
+            if (it.size != count) throw ApkException(ParseIssue(IssueKind.IO, "Short read at $offset"))
+        }
+    }
+
+    override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
+        if (count > limit) throw BudgetExceeded(Limit.WINDOW)
+        inflateBytes(readAt(offset, count.toInt()), emit)
+    }
+
+    override fun close() = Unit
+}
+
+class ApkArchive internal constructor(
+    private val source: ArchiveSource,
+    internal val session: ReadSession,
+    internal val zip: ZipArchive,
+    internal val options: ApkOptions,
+) : AutoCloseable {
+    private var closed = false
+
+    internal fun checkOpen() = check(!closed) { "Archive closed" }
+
+    internal suspend fun entry(name: String): ZipEntry {
+        checkOpen()
+        val entry = if (options.selective) {
+            val found = zip.select { it.name == name }
+            if (found.size > 1) throw AmbiguousEntry(name)
+            found.singleOrNull()
+        } else {
+            zip.index().find(name)
+        }
+        return entry ?: throw ApkException(ParseIssue(IssueKind.MISSING, "Missing entry: $name"))
+    }
+
+    suspend fun readEntry(name: String): ParseResult<ByteArray> = parse {
+        zip.readBytes(entry(name), options.maxBufferBytes)
+    }
+
+    suspend fun readManifest(query: ManifestQuery = ManifestQuery.Basic): ParseResult<ApkManifest> =
+        parse { issues ->
+            val bytes = zip.readBytes(entry("AndroidManifest.xml"), minOf(options.maxManifestBytes, options.maxBufferBytes))
+            ManifestReader(query, issues).read(bytes)
+        }
+
+    /** Finish all queries before closing. */
+    override fun close() {
+        if (closed) return
+        closed = true
+        session.close()
+        source.close()
+    }
+}

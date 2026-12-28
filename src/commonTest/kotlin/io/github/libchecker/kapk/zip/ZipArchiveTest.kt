@@ -1,5 +1,7 @@
 package io.github.libchecker.kapk.zip
 
+import io.github.libchecker.kapk.ApkException
+import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.io.ArchiveSource
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
@@ -164,11 +166,20 @@ class ZipArchiveTest {
     @Test
     fun rejectsMismatchedLocalDataAndCorruptBodies() = runTest {
         val f = ZipFixture(Member(dex))
-        for (broken in listOf(f.bytes.patch(30, 0), f.bytes.patch(18, 99), f.bytes.patch(f.central - 4, 0))) {
+        for (broken in listOf(f.bytes.patch(30, 0), f.bytes.patch(18, 99))) {
             withZip(broken) { zip ->
                 val entry = zip.index().entries.single()
                 assertFailsWith<IllegalArgumentException> { zip.text(entry) }
             }
+        }
+    }
+
+    @Test
+    fun reportsChecksumFailureAfterStreaming() = runTest {
+        val f = ZipFixture(Member(dex))
+        withZip(f.bytes.patch(f.central - 4, 0)) { zip ->
+            val failure = assertFailsWith<ApkException> { zip.text(zip.index().entries.single()) }
+            assertEquals(IssueKind.INTEGRITY, failure.issue.kind)
         }
     }
 

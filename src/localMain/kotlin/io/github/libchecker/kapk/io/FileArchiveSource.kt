@@ -8,6 +8,7 @@ import okio.FileSystem
 import okio.ForwardingSource
 import okio.Inflater
 import okio.Path
+import okio.Source
 import okio.inflate
 import okio.use
 
@@ -41,31 +42,39 @@ internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : ArchiveSo
 
     override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
         checkRange(size, offset, count)
-        val context = currentCoroutineContext()
-        val compressed = object : ForwardingSource(handle.source(offset)) {
-            var remaining = count
-
-            override fun read(sink: Buffer, byteCount: Long): Long {
-                context.ensureActive()
-                if (remaining == 0L) return endOfCompressedInput()
-                val n = super.read(sink, minOf(byteCount, remaining))
-                if (n < 0) throw EOFException()
-                remaining -= n
-                return n
-            }
-        }
-        compressed.inflate(Inflater(true)).use { input ->
-            val output = Buffer()
-            while (true) {
-                context.ensureActive()
-                val n = input.read(output, 8192L)
-                if (n == -1L) break
-                emit(output.readByteArray())
-            }
-        }
+        handle.source(offset).inflateRaw(count, emit)
     }
 
     override fun close() = handle.close()
 }
 
 internal expect fun endOfCompressedInput(): Long
+
+internal actual suspend fun inflateBytes(bytes: ByteArray, emit: suspend (ByteArray) -> Unit) {
+    Buffer().write(bytes).inflateRaw(bytes.size.toLong(), emit)
+}
+
+private suspend fun Source.inflateRaw(count: Long, emit: suspend (ByteArray) -> Unit) {
+    val context = currentCoroutineContext()
+    val compressed = object : ForwardingSource(this) {
+        var remaining = count
+
+        override fun read(sink: Buffer, byteCount: Long): Long {
+            context.ensureActive()
+            if (remaining == 0L) return endOfCompressedInput()
+            val n = super.read(sink, minOf(byteCount, remaining))
+            if (n < 0) throw EOFException()
+            remaining -= n
+            return n
+        }
+    }
+    compressed.inflate(Inflater(true)).use { input ->
+        val output = Buffer()
+        while (true) {
+            context.ensureActive()
+            val n = input.read(output, 8192L)
+            if (n == -1L) break
+            emit(output.readByteArray())
+        }
+    }
+}

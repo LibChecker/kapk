@@ -43,7 +43,7 @@ kotlin {
     }
 
     sourceSets {
-        webMain.dependencies { implementation("org.jetbrains.kotlinx:kotlinx-browser:0.6.1") }
+        webMain.dependencies { api("org.jetbrains.kotlinx:kotlinx-browser:0.6.1") }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
         }

@@ -54,7 +54,7 @@ targets.
 
 ## I/O and ownership
 
-- Use one `ReadSession` per query and derive child ranges with
+- Use one `ReadSession` per open archive and derive child ranges with
   `session.root.slice(offset, length)`. All slices share the page cache and
   `ReadBudget`. Close the session after its readers finish. The caller
   retains ownership of the underlying `ArchiveSource`.

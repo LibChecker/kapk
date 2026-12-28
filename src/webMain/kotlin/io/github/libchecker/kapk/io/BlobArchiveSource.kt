@@ -9,6 +9,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.khronos.webgl.Int8Array
 import org.khronos.webgl.get
+import org.khronos.webgl.set
 import org.w3c.files.Blob
 
 // The generated Blob.slice binding uses Int offsets. Keep ranges above 2 GiB intact.
@@ -71,4 +72,16 @@ internal class BlobArchiveSource(private val blob: Blob) : ArchiveSource {
     override fun close() {
         closed = true
     }
+}
+
+private fun blobOf(bytes: Int8Array): Blob = js("new Blob([bytes])")
+
+internal actual suspend fun inflateBytes(bytes: ByteArray, emit: suspend (ByteArray) -> Unit) {
+    val data = Int8Array(bytes.size)
+    val context = currentCoroutineContext()
+    for (i in bytes.indices) {
+        if (i % 8192 == 0) context.ensureActive()
+        data[i] = bytes[i]
+    }
+    BlobArchiveSource(blobOf(data)).use { it.inflateTo(0, it.size, emit) }
 }

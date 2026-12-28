@@ -13,3 +13,5 @@ internal interface ArchiveSource : AutoCloseable {
 internal fun checkRange(size: Long, offset: Long, count: Long) {
     require(size >= 0 && count >= 0 && offset >= 0 && offset <= size - count)
 }
+
+internal expect suspend fun inflateBytes(bytes: ByteArray, emit: suspend (ByteArray) -> Unit)
