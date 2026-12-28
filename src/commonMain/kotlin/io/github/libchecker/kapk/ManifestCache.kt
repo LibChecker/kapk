@@ -19,17 +19,20 @@ internal class ManifestCache(private val limit: Int) {
         if (limit == 0) return decode()
         return lock.withLock {
             context.ensureActive()
-            val index = recent.indexOfLast { it.value.query.fields.containsAll(query.fields) }
+            val index = recent.indexOfLast { it.value.query.covers(query) }
             if (index >= 0) {
-                val hit = recent.removeAt(index)
-                recent.add(hit)
+                val hit = recent[index]
+                if (index != recent.lastIndex) {
+                    recent.removeAt(index)
+                    recent.add(hit)
+                }
                 if (hit.value.query == query) return@withLock hit
                 return@withLock ParseResult.Complete(hit.value.project(query))
             }
             val result = decode()
             context.ensureActive()
             if (result is ParseResult.Complete) {
-                recent.removeAll { query.fields.containsAll(it.value.query.fields) }
+                recent.removeAll { query.covers(it.value.query) }
                 if (recent.size == limit) recent.removeAt(0)
                 recent.add(result)
             }

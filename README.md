@@ -29,6 +29,19 @@ kotlin {
 }
 ```
 
+The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
+uses this setup in a separate Gradle build. From the kapk checkout, run
+`./gradlew -p samples/consumer jvmTest`. The tests use the checked-in
+fixture bytes and need no APK downloads.
+
+| Task | Kotlin entry point |
+| --- | --- |
+| Read one package identity | `Apk.identity(input)` |
+| Run several queries on one index | `Apk.open(input).use { apk -> ... }` |
+| Read selected splits in one scope | `Apk.withSet(input, device) { set -> ... }` |
+| Decode a binary manifest supplied by another reader | `ApkManifest.read(xml)` |
+| Inspect DEX instructions and reference IDs | `apk.openDex()` or `Dex.tryOpen(bytes)` |
+
 | Platform | Target | Inputs |
 | --- | --- | --- |
 | Android API 26+ and desktop JVM | Android, `jvm` | File path, byte array, custom source |

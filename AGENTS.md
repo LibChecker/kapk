@@ -111,6 +111,10 @@ targets.
 - Run shared fixtures on all five initial targets. Compare normalized values
   and completeness. Record the browser and target for web runs. A Node.js
   run alone cannot validate browser file access.
+- Check public API changes through the separate build in `samples/consumer`.
+  Run `./gradlew -p samples/consumer jvmTest compileAndroidMain compileKotlinMacosArm64 compileKotlinJs compileKotlinWasmJs`.
+  Add the Linux and iOS compilation tasks when validating those targets.
+  Keep consumer examples independent of internal classes and friend paths.
 - Cover ZIP64 extra fields, misleading end signatures in comments, data
   descriptors, duplicate names, truncated chunks, invalid string indices,
   budget exhaustion, cancellation, and handle ownership.

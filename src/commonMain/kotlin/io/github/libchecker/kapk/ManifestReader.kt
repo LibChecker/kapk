@@ -37,6 +37,20 @@ private fun String.qualify(pkg: String) = when {
 // Freeze parser-owned lists before a complete result can enter the archive cache.
 private fun <T> List<T>.snapshot(): List<T> = if (isEmpty()) emptyList() else buildList(size) { addAll(this@snapshot) }
 
+/** Protect cached split declarations from mutation, including through a Java iterator. */
+private class SplitTypes(text: String) : AbstractSet<String>() {
+    private val names = mutableSetOf<String>().apply {
+        for (part in text.split(',')) {
+            val name = part.trim()
+            if (name.isNotEmpty()) add(name)
+        }
+    }
+
+    override val size get() = names.size
+    override fun contains(element: String) = element in names
+    override fun iterator(): Iterator<String> = object : Iterator<String> by names.iterator() {}
+}
+
 internal class ManifestReader(
     private val query: ManifestQuery,
     private val issues: MutableList<ParseIssue>,
@@ -203,9 +217,7 @@ internal class ManifestReader(
         val major = code("versionCodeMajor")
         val version = if (low == null && major == null) null
         else ((major ?: 0).toLong() shl 32) or ((low ?: 0).toLong() and 0xffffffffL)
-        fun types(name: String) = buildSet {
-            tag.attr(name)?.text?.split(',')?.forEach { part -> part.trim().takeIf { it.isNotBlank() }?.let(::add) }
-        }
+        fun types(name: String): Set<String> = tag.attr(name)?.text?.let(::SplitTypes) ?: emptySet()
         return ApkIdentity(
             pkg, version, tag.attr("versionName"), text("split"), text("configForSplit"),
             tag.attr("isFeatureSplit")?.asBoolean(), splits, major, types("splitTypes"), types("requiredSplitTypes"),

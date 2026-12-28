@@ -123,3 +123,65 @@ Treat these as paired debug measurements on a fixed corpus. The break-even
 point depends on the file, query selectivity, and order. The R8 profiles
 measure release DEX size for different consumer call graphs, separately
 from device timing.
+
+## Public API comparison
+
+Use the frozen input from [DEX measurements](#dex-measurements) with
+`classes7.dex`. Build the opt-in test APK and run only `ApiComparison`.
+
+```sh
+./gradlew packageAndroidDeviceTest -Pkapk.dexBenchmark
+adb -s "$serial" install -r -t build/outputs/apk/androidTest/kapk-androidTest.apk
+pkg=io.github.libchecker.kapk
+adb -s "$serial" shell am instrument -w -e class "$pkg.ApiComparison" \
+  "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+```
+
+On a Pixel 9a, the frozen input had 32 ZIP entries and 11 DEX files.
+Its SHA-256 was `42611e14c399781209de1c76a36f0a241e50f9f63d2af60bd0c02509f9c778cf`.
+A new test APK can differ. Keep the hash with the results.
+
+| Operation | Variant | Warmups | Samples | P50 ms | P95 ms | Median allocated bytes | Sampled heap growth in bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full, Basic, Identity | Cache off | 20 | 101 | 2.148 | 6.263 | 65,536 | 163,840 |
+| Full, Basic, Identity | Cache hit | 20 | 101 | 0.054 | 0.106 | 0 | 98,304 |
+| Eight name lookups | Selective | 10 | 61 | 0.701 | 0.946 | 0 | 65,536 |
+| Eight name lookups | Indexed | 10 | 61 | 0.084 | 0.115 | 0 | 131,072 |
+| Read one DEX | Buffer | 9 | 41 | 4.932 | 5.837 | 827,392 | 958,464 |
+| Read one DEX | Stream | 9 | 41 | 4.620 | 5.433 | 462,848 | 565,248 |
+| Batch scan | Reuse plan | 9 | 41 | 15.945 | 23.542 | 2,232,320 | 2,359,296 |
+| Batch scan | Build DSL each time | 9 | 41 | 15.955 | 24.094 | 2,228,224 | 2,359,296 |
+
+The test checks values and completeness before alternating each pair.
+The first three pairs reuse open archives. Each uncached manifest sequence
+read 2,283 compressed bytes and inflated 6,588 bytes. A cache hit needed
+zero additional bytes. Both entry reads checked the same 390,092 bytes
+and CRC. The scan opens a fresh view on the same decompressed DEX for
+each run. Both plans visited 1,305 methods and 30,131 instructions.
+
+The ART allocation counter advances in blocks, so a median of zero can
+include small allocations. An untimed pass samples managed heap growth
+every 2 ms. Short operations can finish between samples. The DSL timings
+were close, with a slightly higher p95 when rebuilding the plan. Streaming
+reduced median allocation by 44% on this entry.
+
+### R8 size for the same consumer
+
+Run `python3 benchmarks/r8_size.py --dex --scan` after `assembleAndroidMain`.
+R8 9.5.29 targeted API 26 in release mode. The two builds use the same
+Java entry points. Values are bytes for the whole sample consumer.
+
+| Reachable code | P13 raw DEX | Current raw DEX | P13 zlib-9 | Current zlib-9 | Compressed change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dependencies only | 52,944 | 52,944 | 28,481 | 28,481 | 0 |
+| Basic manifest | 208,944 | 216,668 | 111,895 | 116,039 | +4,144 |
+| DEX view | 254,904 | 258,896 | 136,002 | 138,600 | +2,598 |
+| Typed instructions | 281,620 | 285,692 | 150,841 | 153,005 | +2,164 |
+| Reference IDs | 275,940 | 280,020 | 148,609 | 150,808 | +2,199 |
+| Batch scan | 306,956 | 310,984 | 165,081 | 167,612 | +2,531 |
+| Batch with caller index | 316,344 | 320,236 | 170,502 | 172,821 | +2,319 |
+| Class stream | 281,056 | 289,048 | 152,126 | 156,247 | +4,121 |
+
+The P13 baseline is `db14950`. The extra code includes bounded manifest
+caching and projection. R8 removes unused public APIs in these profiles.
+A consumer that calls more entry points will retain different code.

@@ -27,6 +27,25 @@ class ManifestCacheTest {
         }
     }
 
+    @Test fun everyFieldCombinationHasTheSameSetAndCoverageSemantics() {
+        val all = ManifestField.entries
+        for (bits in 0 until (1 shl all.size)) {
+            val selected = all.filter { (bits and (1 shl it.ordinal)) != 0 }
+            val expected = selected.toMutableSet()
+            if (INTENT_FILTERS in expected) expected += COMPONENTS
+            val query = ManifestQuery.of(*selected.toTypedArray())
+            assertEquals(expected, query.fields)
+            assertEquals(query, selected.fold(ManifestQuery.Identity) { result, field -> result + field })
+            assertTrue(ManifestQuery.Full.covers(query))
+            assertTrue(query.covers(ManifestQuery.Identity))
+            for (field in all) {
+                assertEquals(field in expected, field in query)
+                assertEquals(field in expected, query.covers(ManifestQuery.of(field)))
+                assertFalse(field in (query - field))
+            }
+        }
+    }
+
     @Test fun fullServesEveryFieldAndNestedSubsetWithoutInflatingAgain() = runTest {
         for (bytes in listOf(baseApk(), declarationsApk())) {
             val xml = Apk.open(bytes).use { it.readEntry("AndroidManifest.xml").getOrThrow() }
@@ -88,6 +107,23 @@ class ManifestCacheTest {
         var decoded = false
         cache.read(query) { decoded = true; ApkManifest.read(xml) }
         assertTrue(decoded)
+    }
+
+    @Test fun splitTypeSnapshotsProtectCachedIdentities() = runTest {
+        // Reuse the UTF-16 slots for "versionName" and "1.2" in the generated binary manifest.
+        val xml = fixtureEntry("AndroidManifest.xml").patch(586, 10, 2)
+        "splitTypes\u0000".forEachIndexed { index, ch -> xml[588 + index * 2] = ch.code.toByte() }
+        "a,b".forEachIndexed { index, ch -> xml[936 + index * 2] = ch.code.toByte() }
+        Apk.open(manifestArchive(xml)).use { apk ->
+            val types = apk.readManifest().getOrThrow().identity.splitTypes
+            assertEquals(setOf("a", "b"), types)
+            assertEquals(listOf("a", "b"), types.toList())
+            if (types is MutableSet<*>) assertFails { types.clear() }
+            val iterator = types.iterator()
+            assertEquals("a", iterator.next())
+            if (iterator is MutableIterator<*>) assertFails { iterator.remove() }
+            assertEquals(setOf("a", "b"), apk.readManifest(ManifestQuery.Identity).getOrThrow().identity.splitTypes)
+        }
     }
 
     @Test fun callersCannotMutateSharedNestedLists() = runTest {

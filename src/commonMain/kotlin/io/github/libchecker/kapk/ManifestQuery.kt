@@ -5,9 +5,17 @@ enum class ManifestField {
     METADATA, ROOT_ATTRIBUTES, OVERLAY, STATIC_LIBRARIES, PROPERTIES,
 }
 
+// Internal mask only. No serialized representation depends on the enum ordinals.
+private val ManifestField.bit: Int get() = 1 shl ordinal
+private fun ManifestField.include(enabled: Boolean): Int = if (enabled) bit else 0
+
 /** Identity is always available. Component metadata and properties also need COMPONENTS. */
-class ManifestQuery private constructor(val fields: Set<ManifestField>) {
-    constructor() : this(Basic.fields)
+class ManifestQuery private constructor(requested: Int) {
+    private val mask = if (requested and ManifestField.INTENT_FILTERS.bit != 0) {
+        requested or ManifestField.COMPONENTS.bit
+    } else requested
+
+    constructor() : this(Basic.mask)
 
     /** Source-compatible named flags. For new queries use of() or add fields to a preset. */
     constructor(
@@ -22,55 +30,62 @@ class ManifestQuery private constructor(val fields: Set<ManifestField>) {
         overlay: Boolean = false,
         staticLibraries: Boolean = false,
         properties: Boolean = false,
-    ) : this(buildSet {
-        if (sdk) add(ManifestField.SDK)
-        if (application) add(ManifestField.APPLICATION)
-        if (permissions) add(ManifestField.PERMISSIONS)
-        if (features) add(ManifestField.FEATURES)
-        if (components || intentFilters) add(ManifestField.COMPONENTS)
-        if (intentFilters) add(ManifestField.INTENT_FILTERS)
-        if (metadata) add(ManifestField.METADATA)
-        if (rootAttributes) add(ManifestField.ROOT_ATTRIBUTES)
-        if (overlay) add(ManifestField.OVERLAY)
-        if (staticLibraries) add(ManifestField.STATIC_LIBRARIES)
-        if (properties) add(ManifestField.PROPERTIES)
-    })
+    ) : this(
+        ManifestField.SDK.include(sdk) or
+        ManifestField.APPLICATION.include(application) or
+        ManifestField.PERMISSIONS.include(permissions) or
+        ManifestField.FEATURES.include(features) or
+        ManifestField.COMPONENTS.include(components) or
+        ManifestField.INTENT_FILTERS.include(intentFilters) or
+        ManifestField.METADATA.include(metadata) or
+        ManifestField.ROOT_ATTRIBUTES.include(rootAttributes) or
+        ManifestField.OVERLAY.include(overlay) or
+        ManifestField.STATIC_LIBRARIES.include(staticLibraries) or
+        ManifestField.PROPERTIES.include(properties),
+    )
 
-    val sdk = ManifestField.SDK in fields
-    val application = ManifestField.APPLICATION in fields
-    val permissions = ManifestField.PERMISSIONS in fields
-    val features = ManifestField.FEATURES in fields
-    val components = ManifestField.COMPONENTS in fields
-    val intentFilters = ManifestField.INTENT_FILTERS in fields
-    val metadata = ManifestField.METADATA in fields
-    val rootAttributes = ManifestField.ROOT_ATTRIBUTES in fields
-    val overlay = ManifestField.OVERLAY in fields
-    val staticLibraries = ManifestField.STATIC_LIBRARIES in fields
-    val properties = ManifestField.PROPERTIES in fields
+    /** A detached snapshot. Cache comparisons use the mask directly. */
+    val fields: Set<ManifestField> get() = ManifestField.entries.filterTo(mutableSetOf()) { it in this }
 
-    operator fun plus(field: ManifestField): ManifestQuery = if (field in fields) this else from(fields + field)
+    operator fun contains(field: ManifestField): Boolean = mask and field.bit != 0
+    internal fun covers(other: ManifestQuery): Boolean = mask and other.mask == other.mask
+
+    val sdk = ManifestField.SDK in this
+    val application = ManifestField.APPLICATION in this
+    val permissions = ManifestField.PERMISSIONS in this
+    val features = ManifestField.FEATURES in this
+    val components = ManifestField.COMPONENTS in this
+    val intentFilters = ManifestField.INTENT_FILTERS in this
+    val metadata = ManifestField.METADATA in this
+    val rootAttributes = ManifestField.ROOT_ATTRIBUTES in this
+    val overlay = ManifestField.OVERLAY in this
+    val staticLibraries = ManifestField.STATIC_LIBRARIES in this
+    val properties = ManifestField.PROPERTIES in this
+
+    operator fun plus(field: ManifestField): ManifestQuery =
+        if (field in this) this else ManifestQuery(mask or field.bit)
 
     /** Dropping components also drops their intent filters. */
-    operator fun minus(field: ManifestField): ManifestQuery = when {
-        field !in fields -> this
-        field == ManifestField.COMPONENTS -> from(fields - field - ManifestField.INTENT_FILTERS)
-        else -> from(fields - field)
+    operator fun minus(field: ManifestField): ManifestQuery {
+        if (field !in this) return this
+        val drop = if (field == ManifestField.COMPONENTS) field.bit or ManifestField.INTENT_FILTERS.bit else field.bit
+        return ManifestQuery(mask and drop.inv())
     }
 
-    override fun equals(other: Any?) = other is ManifestQuery && fields == other.fields
-    override fun hashCode() = fields.hashCode()
+    override fun equals(other: Any?) = other is ManifestQuery && mask == other.mask
+    override fun hashCode() = mask
     override fun toString() = "ManifestQuery($fields)"
 
     companion object {
-        private fun from(requested: Collection<ManifestField>) = ManifestQuery(buildSet {
-            addAll(requested)
-            if (ManifestField.INTENT_FILTERS in this) add(ManifestField.COMPONENTS)
-        })
+        init {
+            check(ManifestField.entries.size <= Int.SIZE_BITS)
+        }
 
-        fun of(vararg fields: ManifestField): ManifestQuery = from(fields.asList())
+        fun of(vararg fields: ManifestField): ManifestQuery =
+            ManifestQuery(fields.fold(0) { mask, field -> mask or field.bit })
 
         val Identity = of()
         val Basic = of(ManifestField.SDK, ManifestField.APPLICATION, ManifestField.ROOT_ATTRIBUTES, ManifestField.OVERLAY)
-        val Full = from(ManifestField.entries)
+        val Full = of(*ManifestField.entries.toTypedArray())
     }
 }
