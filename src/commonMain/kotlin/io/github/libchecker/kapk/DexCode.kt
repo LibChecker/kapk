@@ -103,14 +103,6 @@ suspend fun DexView.visitInstructions(
     walker.summary()
 }
 
-internal class UserCallbackFailure(val original: Exception) : Exception()
-
-internal inline fun <T> userCallback(block: () -> T): T = try {
-    block()
-} catch (e: Exception) {
-    throw UserCallbackFailure(e)
-}
-
 internal suspend inline fun <T> DexView.codeResult(block: (DexAccess, CodeWalker) -> T): ParseResult<T> {
     val dex = access()
     val issues = mutableListOf<ParseIssue>()

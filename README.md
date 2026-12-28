@@ -134,6 +134,33 @@ namespaces but retains framework attribute IDs. Metadata distinguishes an
 explicit `android:resource` ID from an `android:value` reference. A damaged
 optional string can leave its key available in a partial result.
 
+## Inspect ZIP entries
+
+`apk.entries()` builds the shared index in central directory order. Use
+`apk.findEntries { it.name?.endsWith(".so") == true }` to keep only matching
+entries. With `ApkOptions(selective = true)`, a filter can scan the directory
+without building the index. A null name means decoding failed. `rawName()`
+returns a copy of the original bytes.
+
+`entry(name)` returns a complete null for a missing entry. Both `entry` and
+`containsEntry` report duplicate names as ambiguous. Use the individual
+`ApkEntry` objects from the same archive to read those entries by ordinal.
+
+```kotlin
+val dex = apk.entry("classes.dex").getOrThrow()
+if (dex != null) {
+    val offset = apk.dataOffset(dex).getOrThrow()
+    var bytes = 0L
+    apk.readEntryTo(dex) { bytes += it.size }.getOrThrow()
+    println("DEX at $offset, $bytes bytes")
+}
+```
+
+`readEntry` buffers the full entry up to `maxBufferBytes`. Both `readEntry`
+and `readEntryTo` accept a name or an entry. A stream can deliver bytes
+before failure. Only a complete read confirms the size and CRC. Exceptions
+from your predicate or sink propagate to the caller.
+
 ## Resolve resources
 
 Read an application label directly when it is literal text. If the label

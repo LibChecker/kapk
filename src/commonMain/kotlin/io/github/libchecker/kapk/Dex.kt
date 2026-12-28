@@ -97,7 +97,7 @@ suspend fun ApkArchive.dexIndex(
     query: DexQuery = DexQuery(),
     headerOffset: Long = 0,
 ): ParseResult<DexIndex> = parse {
-    val entry = entry(path)
+    val entry = requireEntry(path)
     DexReader(dexInput(entry), entry.size).index(headerOffset, query)
 }
 

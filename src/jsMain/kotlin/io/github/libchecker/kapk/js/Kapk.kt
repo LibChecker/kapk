@@ -2,6 +2,7 @@
 
 package io.github.libchecker.kapk.js
 
+import io.github.libchecker.kapk.ApkEntry
 import io.github.libchecker.kapk.Apk
 import io.github.libchecker.kapk.ApkArchive
 import io.github.libchecker.kapk.ApkManifest
@@ -20,7 +21,6 @@ import io.github.libchecker.kapk.elf
 import io.github.libchecker.kapk.nativeLibraries
 import io.github.libchecker.kapk.open
 import io.github.libchecker.kapk.signingInfo
-import io.github.libchecker.kapk.zip.ZipEntry
 import kotlin.js.Promise
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +66,7 @@ class Archive internal constructor(private val apk: ApkArchive) {
     }
 
     fun entries(): Promise<Array<Entry>> = scope.promise {
-        val entries = apk.zip.index().entries
+        val entries = apk.entries().getOrThrow()
         Array(entries.size) { Entry(entries[it]) }
     }
 
@@ -133,7 +133,7 @@ class Component internal constructor(component: ManifestComponent) {
 }
 
 @JsExport
-class Entry internal constructor(entry: ZipEntry) {
+class Entry internal constructor(entry: ApkEntry) {
     val name = entry.name
     val method = entry.method
     val size = entry.size.toString()

@@ -1,0 +1,37 @@
+package io.github.libchecker.kapk
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+/** A null name means the original bytes could not be decoded reliably. */
+class ApkEntry internal constructor(
+    internal val owner: Any,
+    val ordinal: Int,
+    val name: String?,
+    private val originalName: ByteArray,
+    val flags: Int,
+    val method: Int,
+    val crc32: Long,
+    val compressedSize: Long,
+    val size: Long,
+    val localHeaderOffset: Long,
+    internal val wideDescriptor: Boolean,
+) {
+    val isStored: Boolean get() = method == 0
+    val isDeflated: Boolean get() = method == 8
+    val isDirectory: Boolean get() = name?.endsWith('/') == true
+
+    /** Returns a defensive copy of the central directory name. */
+    fun rawName(): ByteArray = originalName.copyOf()
+    internal fun matches(bytes: ByteArray) = originalName.contentEquals(bytes)
+}
+
+internal suspend fun ApkArchive.matchingEntries(test: (ApkEntry) -> Boolean): List<ApkEntry> {
+    checkOpen()
+    if (options.selective) return zip.select(test)
+    val context = currentCoroutineContext()
+    return zip.index().entries.filter { entry ->
+        context.ensureActive()
+        test(entry)
+    }
+}

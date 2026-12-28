@@ -1,29 +1,12 @@
 package io.github.libchecker.kapk.zip
 
+import io.github.libchecker.kapk.ApkEntry
 import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BoundedSource
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-
-/** A null name means the original bytes could not be decoded reliably. */
-internal class ZipEntry(
-    internal val owner: Any,
-    val ordinal: Int,
-    val name: String?,
-    private val originalName: ByteArray,
-    val flags: Int,
-    val method: Int,
-    val crc32: Long,
-    val compressedSize: Long,
-    val size: Long,
-    val localHeaderOffset: Long,
-    internal val wideDescriptor: Boolean,
-) {
-    fun rawName() = originalName.copyOf()
-    internal fun matches(bytes: ByteArray) = originalName.contentEquals(bytes)
-}
 
 private fun ByteArray.utf8(): String? = try {
     decodeToString(throwOnInvalidSequence = true)
@@ -72,7 +55,7 @@ internal suspend fun ZipDirectory.scan(
     owner: Any,
     maxNameBytes: Long,
     wanted: ByteArray? = null,
-    visit: (ZipEntry) -> Unit,
+    visit: (ApkEntry) -> Unit,
 ) {
     val directory = source.slice(offset, size)
     val context = currentCoroutineContext()
@@ -132,7 +115,7 @@ internal suspend fun ZipDirectory.scan(
             namesLeft -= name.length - nameLength
             if (namesLeft < 0) throw BudgetExceeded(Limit.NAMES)
         }
-        visit(ZipEntry(owner, ordinal, name, raw, flags, method, crc, compressedSize,
+        visit(ApkEntry(owner, ordinal, name, raw, flags, method, crc, compressedSize,
             uncompressedSize, localOffset, plain == MAX32 || compressed == MAX32))
         cursor += length
     }

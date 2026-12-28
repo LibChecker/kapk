@@ -82,7 +82,7 @@ suspend fun ApkArchive.openDex(
     headerOffset: Long = 0,
     limits: DexLimits = DexLimits(),
 ): ParseResult<DexView> = parse {
-    val entry = entry(path)
+    val entry = requireEntry(path)
     dexInput(entry).dexView(entry.size, headerOffset, limits, this)
 }
 

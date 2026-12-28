@@ -3,7 +3,6 @@ package io.github.libchecker.kapk
 import io.github.libchecker.kapk.binary.DexPageInput
 import io.github.libchecker.kapk.binary.checkedInt
 import io.github.libchecker.kapk.dex.DescriptorStream
-import io.github.libchecker.kapk.zip.ZipEntry
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -65,7 +64,7 @@ suspend fun ApkArchive.visitDexClasses(
 }
 
 private suspend fun ApkArchive.storedClasses(
-    entry: ZipEntry,
+    entry: ApkEntry,
     limits: DexLimits,
     emit: (DexFile, Int, String) -> DexFileVisit,
 ): Boolean {
@@ -90,7 +89,7 @@ private suspend fun ApkArchive.storedClasses(
 }
 
 private suspend fun ApkArchive.forwardClasses(
-    entry: ZipEntry,
+    entry: ApkEntry,
     limits: DexLimits,
     maxTableBytes: Int,
     emit: (DexFile, Int, String) -> DexFileVisit,

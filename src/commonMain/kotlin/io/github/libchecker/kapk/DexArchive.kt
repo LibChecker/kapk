@@ -4,7 +4,6 @@ import io.github.libchecker.kapk.binary.dexInput
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.zip.AmbiguousEntry
-import io.github.libchecker.kapk.zip.ZipEntry
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -24,7 +23,7 @@ data class DexArchiveResult(
 
 private val nestedDexPath = Regex("classes[0-9]*\\.dex")
 
-internal suspend fun ApkArchive.dexEntries(scope: DexEntryScope): List<ZipEntry> {
+internal suspend fun ApkArchive.dexEntries(scope: DexEntryScope): List<ApkEntry> {
     val names = mutableSetOf<String>()
     return matchingEntries { entry ->
         val name = entry.name ?: return@matchingEntries false

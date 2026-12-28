@@ -1,23 +1,23 @@
 package io.github.libchecker.kapk.binary
 
+import io.github.libchecker.kapk.ApkEntry
 import io.github.libchecker.kapk.ApkArchive
 import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BoundedSource
 import io.github.libchecker.kapk.io.PageWindow
 import io.github.libchecker.kapk.io.checkRange
-import io.github.libchecker.kapk.zip.ZipEntry
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Stored entries are paged. Only requests for random access to compressed data need buffering. */
-internal suspend fun ApkArchive.binaryInput(entry: ZipEntry): BinaryInput =
+internal suspend fun ApkArchive.binaryInput(entry: ApkEntry): BinaryInput =
     if (entry.method == 0) zip.storedSource(entry).binaryInput()
     else zip.readBytes(entry, options.maxBufferBytes).binaryInput()
 
 private class PrefixComplete : Exception()
 
 /** A prefix says nothing about the entry's trailing data or CRC. */
-internal suspend fun ApkArchive.prefix(entry: ZipEntry, length: Int): ByteArray {
+internal suspend fun ApkArchive.prefix(entry: ApkEntry, length: Int): ByteArray {
     val size = minOf(entry.size, length.toLong()).toInt()
     if (entry.method == 0) return zip.storedSource(entry).window(0, size).readBytes(size)
     val bytes = ByteArray(size)
@@ -60,5 +60,5 @@ internal class DexPageInput(private val source: BoundedSource) : BinaryInput {
     }
 }
 
-internal suspend fun ApkArchive.dexInput(entry: ZipEntry): BinaryInput =
+internal suspend fun ApkArchive.dexInput(entry: ApkEntry): BinaryInput =
     if (entry.method == 0) DexPageInput(zip.storedSource(entry)) else binaryInput(entry)

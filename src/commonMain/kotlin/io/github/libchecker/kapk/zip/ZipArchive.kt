@@ -1,5 +1,6 @@
 package io.github.libchecker.kapk.zip
 
+import io.github.libchecker.kapk.ApkEntry
 import io.github.libchecker.kapk.ApkException
 import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.ParseIssue
@@ -14,10 +15,10 @@ import kotlinx.coroutines.sync.withLock
 internal class AmbiguousEntry(name: String) : Exception("Duplicate ZIP entry: $name")
 
 internal class EntryIndex(
-    val entries: List<ZipEntry>,
+    val entries: List<ApkEntry>,
     private val byName: Map<String, Int>,
 ) {
-    fun find(name: String): ZipEntry? {
+    fun find(name: String): ApkEntry? {
         val ordinal = byName[name] ?: return null
         if (ordinal < 0) throw AmbiguousEntry(name)
         return entries[ordinal]
@@ -69,10 +70,10 @@ internal class ZipArchive private constructor(
         index
     }
 
-    suspend fun find(name: String): ZipEntry? {
+    suspend fun find(name: String): ApkEntry? {
         val cached = lock.withLock { complete }
         if (cached != null) return cached.find(name)
-        var match: ZipEntry? = null
+        var match: ApkEntry? = null
         directory.scan(source, owner, maxNameBytes, name.encodeToByteArray()) { entry ->
             if (entry.name == name) {
                 if (match != null) throw AmbiguousEntry(name)
@@ -83,11 +84,11 @@ internal class ZipArchive private constructor(
     }
 
     /** Scan without retaining unrelated entries. A failed scan never publishes a partial index. */
-    suspend fun select(include: (ZipEntry) -> Boolean): List<ZipEntry> {
+    suspend fun select(include: (ApkEntry) -> Boolean): List<ApkEntry> {
         val cached = lock.withLock { complete }
         val context = currentCoroutineContext()
-        val selected = mutableListOf<ZipEntry>()
-        val visit: (ZipEntry) -> Unit = {
+        val selected = mutableListOf<ApkEntry>()
+        val visit: (ApkEntry) -> Unit = {
             context.ensureActive()
             if (include(it)) selected.add(it)
         }
@@ -97,7 +98,7 @@ internal class ZipArchive private constructor(
         return selected
     }
 
-    suspend fun dataOffset(entry: ZipEntry): Long {
+    suspend fun dataOffset(entry: ApkEntry): Long {
         require(entry.owner === owner) { "Foreign ZIP entry" }
         val at = entry.localHeaderOffset
         val header = source.field(at, 30)
@@ -129,7 +130,7 @@ internal class ZipArchive private constructor(
         return offset
     }
 
-    private suspend fun checkDescriptor(entry: ZipEntry, at: Long, local64: Boolean) {
+    private suspend fun checkDescriptor(entry: ApkEntry, at: Long, local64: Boolean) {
         val wide = entry.wideDescriptor || local64
         val length = if (wide) 20 else 12
         val available = directory.offset - at
@@ -146,13 +147,13 @@ internal class ZipArchive private constructor(
     }
 
     /** Random access for stored entries. A slice alone does not certify the CRC. */
-    suspend fun storedSource(entry: ZipEntry): BoundedSource {
+    suspend fun storedSource(entry: ApkEntry): BoundedSource {
         require(entry.method == 0 && entry.compressedSize == entry.size)
         if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
         return source.slice(dataOffset(entry), entry.size)
     }
 
-    suspend fun readBytes(entry: ZipEntry, limit: Int): ByteArray {
+    suspend fun readBytes(entry: ApkEntry, limit: Int): ByteArray {
         require(entry.owner === owner && limit >= 0)
         if (entry.size > limit) throw BudgetExceeded(Limit.WINDOW)
         val result = ByteArray(entry.size.toInt())
@@ -165,7 +166,7 @@ internal class ZipArchive private constructor(
     }
 
     /** Verify size and CRC only after all output has been consumed successfully. */
-    suspend fun readTo(entry: ZipEntry, emit: suspend (ByteArray) -> Unit) {
+    suspend fun readTo(entry: ApkEntry, emit: suspend (ByteArray) -> Unit) {
         require(entry.owner === owner)
         if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
         if (entry.method != 0 && entry.method != 8) {

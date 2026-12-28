@@ -192,7 +192,7 @@ class PageComparison {
             val file = variant(source.parentFile!!, listOf(primary), true)
             try {
                 Apk.open(file.path).use { apk ->
-                    val entry = apk.entry("classes.dex")
+                    val entry = apk.entry("classes.dex").getOrThrow()!!
                     suspend fun run(pinned: Boolean): DexScanResult {
                         val input = if (pinned) apk.dexInput(entry) else apk.binaryInput(entry)
                         return input.dexView(entry.size, 0, measurementLimits, apk).use {

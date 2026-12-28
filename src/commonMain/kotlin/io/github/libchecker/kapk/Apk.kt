@@ -8,7 +8,6 @@ import io.github.libchecker.kapk.io.ReadSession
 import io.github.libchecker.kapk.io.checkRange
 import io.github.libchecker.kapk.io.inflateBytes
 import io.github.libchecker.kapk.zip.ZipArchive
-import io.github.libchecker.kapk.zip.ZipEntry
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -150,13 +149,43 @@ class ApkArchive internal constructor(
 
     internal fun checkOpen() = check(!closed) { "Archive closed" }
 
-    internal suspend fun entry(name: String): ZipEntry {
+    private suspend fun lookup(name: String): ApkEntry? {
         checkOpen()
-        val entry = if (options.selective) zip.find(name) else zip.index().find(name)
-        return entry ?: throw ApkException(ParseIssue(IssueKind.MISSING, "Missing entry: $name"))
+        currentCoroutineContext().ensureActive()
+        return if (options.selective) zip.find(name) else zip.index().find(name)
     }
 
-    internal suspend fun nested(entry: ZipEntry): ApkArchive {
+    internal suspend fun requireEntry(name: String): ApkEntry =
+        lookup(name) ?: throw ApkException(ParseIssue(IssueKind.MISSING, "Missing entry: $name"))
+
+    /** Builds the shared directory index. Duplicates retain their individual ordinals. */
+    @Throws(Exception::class)
+    suspend fun entries(): ParseResult<List<ApkEntry>> = parse {
+        checkOpen()
+        zip.index().entries
+    }
+
+    /** Complete(null) means absent. Duplicate names produce an AMBIGUOUS issue. */
+    @Throws(Exception::class)
+    suspend fun entry(name: String): ParseResult<ApkEntry?> = parse { lookup(name) }
+
+    @Throws(Exception::class)
+    suspend fun containsEntry(name: String): ParseResult<Boolean> = entry(name).map { it != null }
+
+    /** With selective reads, retain only matches until entries() builds the full index. */
+    @Throws(Exception::class)
+    suspend fun findEntries(predicate: (ApkEntry) -> Boolean): ParseResult<List<ApkEntry>> = parse {
+        matchingEntries { userCallback { predicate(it) } }
+    }
+
+    /** Offset of the first stored or compressed byte, relative to this archive. */
+    @Throws(Exception::class)
+    suspend fun dataOffset(entry: ApkEntry): ParseResult<Long> = parse {
+        checkOpen()
+        zip.dataOffset(entry)
+    }
+
+    internal suspend fun nested(entry: ApkEntry): ApkArchive {
         checkOpen()
         if (depth >= options.maxArchiveDepth) throw BudgetExceeded(Limit.DEPTH)
         val child = if (entry.method == 0) {
@@ -188,7 +217,24 @@ class ApkArchive internal constructor(
 
     @Throws(Exception::class)
     suspend fun readEntry(name: String): ParseResult<ByteArray> = parse {
-        zip.readBytes(entry(name), options.maxBufferBytes)
+        zip.readBytes(requireEntry(name), options.maxBufferBytes)
+    }
+
+    @Throws(Exception::class)
+    suspend fun readEntry(entry: ApkEntry): ParseResult<ByteArray> = parse {
+        checkOpen()
+        zip.readBytes(entry, options.maxBufferBytes)
+    }
+
+    /** The sink may see a prefix before a failure. Only completion confirms size and CRC. */
+    @Throws(Exception::class)
+    suspend fun readEntryTo(name: String, emit: suspend (ByteArray) -> Unit): ParseResult<Unit> =
+        parse { requireEntry(name) }.flatMap { readEntryTo(it, emit) }
+
+    @Throws(Exception::class)
+    suspend fun readEntryTo(entry: ApkEntry, emit: suspend (ByteArray) -> Unit): ParseResult<Unit> = parse {
+        checkOpen()
+        zip.readTo(entry) { chunk -> userCallback { emit(chunk) } }
     }
 
     @Throws(Exception::class)
@@ -206,7 +252,7 @@ class ApkArchive internal constructor(
 
     private suspend fun decodeManifest(query: ManifestQuery): ParseResult<ApkManifest> =
         parse { issues ->
-            val bytes = zip.readBytes(entry("AndroidManifest.xml"), minOf(options.maxManifestBytes, options.maxBufferBytes))
+            val bytes = zip.readBytes(requireEntry("AndroidManifest.xml"), minOf(options.maxManifestBytes, options.maxBufferBytes))
             ManifestReader(query, issues).read(bytes)
         }
 

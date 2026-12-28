@@ -45,9 +45,18 @@ sealed interface ParseResult<out T> {
     }
 }
 
+internal class UserCallbackFailure(val original: Exception) : Exception()
+
+internal inline fun <T> userCallback(block: () -> T): T = try {
+    block()
+} catch (e: Exception) {
+    throw UserCallbackFailure(e)
+}
+
 internal fun Exception.asIssue(): ParseIssue {
     val kind = when (this) {
         is CancellationException -> throw this
+        is UserCallbackFailure -> throw original
         is ApkException -> return issue
         is BudgetExceeded -> IssueKind.BUDGET
         is AmbiguousEntry -> IssueKind.AMBIGUOUS

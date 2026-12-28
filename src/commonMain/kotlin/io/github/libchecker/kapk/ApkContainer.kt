@@ -86,7 +86,7 @@ class ApkContainer internal constructor(
         try {
             for (descriptor in selected.sortedByDescending { it.base }) {
                 currentCoroutineContext().ensureActive()
-                val entry = archive.entry(descriptor.path)
+                val entry = archive.requireEntry(descriptor.path)
                 if (entry.method != 0) {
                     if (entry.size > remaining) throw BudgetExceeded(Limit.WINDOW)
                     remaining -= entry.size

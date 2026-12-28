@@ -86,7 +86,7 @@ suspend fun ApkArchive.readManifestAttributes(
     elements: Set<String> = attributeScopes,
 ): ParseResult<List<ManifestElement>> {
     val xml = parse {
-        zip.readBytes(entry("AndroidManifest.xml"), minOf(options.maxBufferBytes, options.maxManifestBytes))
+        zip.readBytes(requireEntry("AndroidManifest.xml"), minOf(options.maxBufferBytes, options.maxManifestBytes))
     }
     if (xml is ParseResult.Failure) return xml
     return BinaryXml.manifestAttributes(xml.getOrThrow(), names, elements)

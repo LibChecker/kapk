@@ -1,5 +1,6 @@
 package io.github.libchecker.kapk.zip
 
+import io.github.libchecker.kapk.ApkEntry
 import io.github.libchecker.kapk.ApkException
 import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.io.ArchiveSource
@@ -28,7 +29,7 @@ private suspend fun withZip(bytes: ByteArray, test: suspend (ZipArchive) -> Unit
     }
 }
 
-private suspend fun ZipArchive.text(entry: ZipEntry): String {
+private suspend fun ZipArchive.text(entry: ApkEntry): String {
     val bytes = mutableListOf<Byte>()
     readTo(entry) { bytes.addAll(it.toList()) }
     return bytes.toByteArray().decodeToString()
