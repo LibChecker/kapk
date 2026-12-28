@@ -6,10 +6,12 @@ plugins {
 }
 
 kotlin {
+    jvmToolchain(17)
     android {
         namespace = "io.github.libchecker.kapk"
         compileSdk = 36
         minSdk = 26
+        compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         withHostTest {}
         withDeviceTestBuilder {
             sourceSetTreeName = "test"
@@ -42,6 +44,7 @@ kotlin {
         }
     }
 
+    val comparison = providers.gradleProperty("kapk.compare").orNull
     sourceSets {
         webMain.dependencies { api("org.jetbrains.kotlinx:kotlinx-browser:0.6.1") }
         commonMain.dependencies {
@@ -56,6 +59,21 @@ kotlin {
         }
         named("androidDeviceTest") {
             dependencies { implementation("androidx.test:runner:1.7.0") }
+            if (comparison != null) {
+                require(comparison.matches(Regex("[a-f0-9]{40}")))
+                val reference = layout.buildDirectory.dir("compare/$comparison")
+                kotlin.srcDir("benchmarks/android")
+                kotlin.srcDir(reference.map { it.dir("kotlin") })
+                dependencies {
+                    implementation(files(reference.map { it.file("axml.jar") }))
+                    implementation("androidx.collection:collection:1.5.0")
+                    implementation("androidx.core:core:1.16.0")
+                    implementation("com.jakewharton.timber:timber:5.0.1")
+                    implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.11.0")
+                    implementation("org.apache.commons:commons-compress:1.28.0")
+                    implementation("org.slf4j:slf4j-api:2.0.12")
+                }
+            }
         }
     }
 }

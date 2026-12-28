@@ -138,4 +138,18 @@ class ManifestTest {
             assertTrue(result.issues.all { it.kind == IssueKind.MALFORMED })
         }
     }
+
+    @Test
+    fun onlyCompleteIdentityIsReusedWithinAnOpenArchive() = runTest {
+        val apk = Apk.open(baseApk())
+        apk.use {
+            val first = it.readManifest(ManifestQuery.Identity).getOrThrow()
+            val remaining = it.session.budget.outputLeft
+            assertEquals(first, it.readManifest(ManifestQuery.Identity).getOrThrow())
+            assertEquals(remaining, it.session.budget.outputLeft)
+            assertEquals(5, it.readManifest(ManifestQuery.Full).getOrThrow().components!!.size)
+            assertTrue(it.session.budget.outputLeft < remaining)
+        }
+        assertFailsWith<IllegalStateException> { apk.readManifest(ManifestQuery.Identity) }
+    }
 }

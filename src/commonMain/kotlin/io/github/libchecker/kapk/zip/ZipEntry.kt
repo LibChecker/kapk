@@ -71,15 +71,24 @@ internal suspend fun ZipDirectory.scan(
     source: BoundedSource,
     owner: Any,
     maxNameBytes: Long,
+    wanted: ByteArray? = null,
     visit: (ZipEntry) -> Unit,
 ) {
     val directory = source.slice(offset, size)
     val context = currentCoroutineContext()
     var cursor = 0L
+    var windowStart = 0L
+    var window = BinaryReader(byteArrayOf())
     var namesLeft = maxNameBytes
     repeat(count.toInt()) { ordinal ->
-        context.ensureActive()
-        val header = directory.field(cursor, 46)
+        if (ordinal % 128 == 0) context.ensureActive()
+        // Decode consecutive headers synchronously. Refill only at a window boundary.
+        if (cursor - windowStart > window.size - 46) {
+            windowStart = cursor
+            window = directory.field(cursor, maxOf(46, directory.bytesInPage(cursor)))
+        }
+        val header = window
+        header.seek((cursor - windowStart).toInt())
         require(header.readU32Le() == 0x02014b50L) { "Invalid central header at $cursor" }
         header.skip(4)
         val flags = header.readU16Le()
@@ -99,8 +108,18 @@ internal suspend fun ZipDirectory.scan(
         require(nameLength > 0 && length <= size - cursor)
         if (nameLength > namesLeft) throw BudgetExceeded(Limit.NAMES)
         namesLeft -= nameLength
-        val raw = directory.field(cursor, nameLength).readBytes(nameLength)
-        val extra = ExtraFields(directory.field(cursor + nameLength, extraLength))
+        if (wanted != null && extraLength == 0) {
+            require(local != MAX32 && plain != MAX32 && compressed != MAX32 && disk == 0)
+            require(local <= offset - 30 && compressed <= offset - local - 30)
+            if (nameLength != wanted.size || (header.remaining >= nameLength && !header.startsWith(wanted))) {
+                cursor += length
+                return@repeat
+            }
+        }
+        val fields = if (header.remaining >= nameLength + extraLength) header
+        else directory.field(cursor, nameLength + extraLength)
+        val raw = fields.readBytes(nameLength)
+        val extra = ExtraFields(fields.readWindow(extraLength))
         // Only sentinel fields consume a value, in this order, within the ZIP64 field.
         val uncompressedSize = extra.expand(plain)
         val compressedSize = extra.expand(compressed)
@@ -117,5 +136,6 @@ internal suspend fun ZipDirectory.scan(
             uncompressedSize, localOffset, plain == MAX32 || compressed == MAX32))
         cursor += length
     }
+    context.ensureActive()
     require(cursor == size) { "Central directory length mismatch" }
 }

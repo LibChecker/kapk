@@ -15,8 +15,8 @@ an Android runtime.
 
 ## Build and test
 
-The full test suite needs an Apple silicon Mac, a JDK compatible with the
-Gradle wrapper, Android SDK Platform 36, Chrome, and an Android device or
+The full test suite needs an Apple silicon Mac, a JDK 17 toolchain,
+Android SDK Platform 36, Chrome, and an Android device or
 emulator running API 26 or later. Set `ANDROID_HOME` to the SDK directory
 and select a device from `adb devices`.
 
@@ -28,7 +28,9 @@ ANDROID_SERIAL="<serial>" ./gradlew connectedAndroidDeviceTest
 
 Replace `<serial>` with the device serial. The two browser tasks run the
 same fixtures in headless Chrome. See [AGENTS.md](AGENTS.md) for the
-source set layout and verification requirements.
+source set layout and verification requirements. The optional
+[Android benchmarks](benchmarks/README.md) compare LibChecker and kapk
+on the same files and measure the R8 code size of a sample consumer.
 
 ## Read a manifest
 

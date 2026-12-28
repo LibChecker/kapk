@@ -55,10 +55,11 @@ object BinaryXml {
         bytes: ByteArray,
         include: (depth: Int, element: XmlName, attribute: XmlName) -> Boolean = { _, _, _ -> true },
         onEvent: (XmlEvent) -> Unit,
-    ) = decode(bytes, include, null, onEvent)
+    ) = decode(bytes, { _, _ -> true }, include, null, onEvent)
 
     internal suspend fun decode(
         bytes: ByteArray,
+        readAttributes: (Int, XmlName) -> Boolean,
         include: (Int, XmlName, XmlName) -> Boolean,
         invalidValue: ((XmlName, Long) -> Unit)?,
         onEvent: (XmlEvent) -> Unit,
@@ -122,7 +123,9 @@ object BinaryXml {
                             require(start in 20..body.size && stride >= 20 && count <= (body.size - start) / stride)
                             val attrs = mutableListOf<XmlAttribute>()
                             body.seek(start)
-                            repeat(count) { i ->
+                            // Structural checks above still apply to unrequested elements.
+                            val selected = if (readAttributes(depth, name)) count else 0
+                            repeat(selected) { i ->
                                 if (i % 128 == 0) context.ensureActive()
                                 val field = body.readWindow(stride)
                                 val ns = strings.optional(field.readU32Le())

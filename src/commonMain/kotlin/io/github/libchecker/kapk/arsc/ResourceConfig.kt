@@ -31,7 +31,13 @@ internal suspend fun Chunk.configuration(): ResourceConfig {
 
     val language = unpack(8, 'a')
     val locale = if (language.isEmpty()) null else buildList {
-        add(language.lowercase())
+        // Compiled Android tables still use the legacy ISO codes.
+        add(when (val code = language.lowercase()) {
+            "in" -> "id"
+            "iw" -> "he"
+            "ji" -> "yi"
+            else -> code
+        })
         if (u8(52) == 0) ascii(36, 4).takeIf { it.isNotEmpty() }?.let { add(it) }
         unpack(10, '0').takeIf { it.isNotEmpty() }?.let { add(it.uppercase()) }
         ascii(40, 8).takeIf { it.isNotEmpty() }?.let { add(it.lowercase()) }

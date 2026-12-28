@@ -65,6 +65,19 @@ internal class ZipArchive private constructor(
         index
     }
 
+    suspend fun find(name: String): ZipEntry? {
+        val cached = lock.withLock { complete }
+        if (cached != null) return cached.find(name)
+        var match: ZipEntry? = null
+        directory.scan(source, owner, maxNameBytes, name.encodeToByteArray()) { entry ->
+            if (entry.name == name) {
+                if (match != null) throw AmbiguousEntry(name)
+                match = entry
+            }
+        }
+        return match
+    }
+
     /** Scan without retaining unrelated entries. A failed scan never publishes a partial index. */
     suspend fun select(include: (ZipEntry) -> Boolean): List<ZipEntry> {
         val cached = lock.withLock { complete }
@@ -74,7 +87,7 @@ internal class ZipArchive private constructor(
             context.ensureActive()
             if (include(it)) selected.add(it)
         }
-        if (cached == null) directory.scan(source, owner, maxNameBytes, visit)
+        if (cached == null) directory.scan(source, owner, maxNameBytes, visit = visit)
         else cached.entries.forEach(visit)
         context.ensureActive()
         return selected

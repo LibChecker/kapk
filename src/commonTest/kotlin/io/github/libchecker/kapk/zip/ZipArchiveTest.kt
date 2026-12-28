@@ -211,6 +211,7 @@ class ZipArchiveTest {
             u32(0x3610a686) + unicode
         val raw = "hello".encodeToByteArray()
         withZip(ZipFixture(Member(raw, extra = extra), Member(dex, extra = extra)).bytes) { zip ->
+            assertEquals(0, zip.find("assets/π")!!.ordinal)
             val index = zip.index()
             assertContentEquals(raw, index.find("assets/π")!!.rawName())
             assertEquals(1, index.find("classes.dex")!!.ordinal)
@@ -238,6 +239,19 @@ class ZipArchiveTest {
                 zip.select { throw CancellationException("stop") }
             }
             assertEquals(2, zip.index().entries.size)
+        }
+    }
+
+    @Test
+    fun exactScanValidatesSkippedHeadersAndMatchesAcrossWindows() = runTest {
+        val f = ZipFixture(Member("abc".encodeToByteArray()), Member(dex), Member(manifest))
+        withZip(f.bytes) { zip ->
+            assertEquals(2, zip.find("AndroidManifest.xml")!!.ordinal)
+            assertEquals("hello", zip.text(zip.find("classes.dex")!!))
+            assertNull(zip.find("assets/unknown"))
+        }
+        withZip(f.bytes.patch(f.central + 42, 0xffffffff)) { zip ->
+            assertFailsWith<IllegalArgumentException> { zip.find("AndroidManifest.xml") }
         }
     }
 }

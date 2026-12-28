@@ -37,6 +37,14 @@ internal class BinaryReader(
         return bytes.copyOfRange(index, index + count)
     }
 
+    fun startsWith(prefix: ByteArray): Boolean {
+        if (prefix.size > remaining) return false
+        for (i in prefix.indices) {
+            if (bytes[start + position + i] != prefix[i]) return false
+        }
+        return true
+    }
+
     private fun byte(index: Int) = bytes[index].toInt() and 0xff
 
     fun readU8() = byte(take(1))

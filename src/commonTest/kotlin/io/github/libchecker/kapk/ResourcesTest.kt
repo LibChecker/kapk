@@ -112,4 +112,17 @@ class ResourcesTest {
             assertIs<ParseResult.Failure>(apk.resources.values(NAME))
         }
     }
+
+    @Test
+    fun normalizesAndroidLegacyLanguageCodesAcrossPlatforms() = runTest {
+        val table = fixtureEntry("resources.arsc")
+        for ((old, modern) in mapOf("in" to "id", "iw" to "he", "ji" to "yi")) {
+            val bytes = table.copyOf()
+            old.encodeToByteArray().copyInto(bytes, 1048 + 28)
+            val archive = ZipFixture(Member("resources.arsc".encodeToByteArray(), payload = bytes))
+            Apk.open(archive.bytes).use {
+                assertTrue(modern in it.resources.locales().getOrThrow())
+            }
+        }
+    }
 }

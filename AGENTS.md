@@ -99,6 +99,10 @@ targets.
 
 ## Verification
 
+- Keep Android and desktop JVM bytecode at Java 17. Check both target
+  compilation and the consumer R8 run in [benchmarks](benchmarks/README.md).
+  Keep optional LibChecker sources confined to the comparison test build.
+
 - Run shared fixtures on all five initial targets. Compare normalized values
   and completeness. Record the browser and target for web runs. A Node.js
   run alone cannot validate browser file access.

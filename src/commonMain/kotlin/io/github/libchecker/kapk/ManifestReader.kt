@@ -50,11 +50,11 @@ internal class ManifestReader(
     private var component: ComponentBuilder? = null
     private var filter: FilterBuilder? = null
 
-    private fun include(depth: Int, tag: XmlName, attr: XmlName): Boolean {
+    private fun readAttributes(depth: Int, tag: XmlName): Boolean {
         if (tag.namespace != null) return false
         val local = tag.local
         return when (depth) {
-            0 -> attr.local in rootFields
+            0 -> true
             1 -> when (local) {
                 "uses-split" -> true
                 "uses-sdk" -> query.sdk
@@ -73,7 +73,7 @@ internal class ManifestReader(
     }
 
     suspend fun read(bytes: ByteArray): ApkManifest {
-        BinaryXml.decode(bytes, ::include, ::invalidValue) { event ->
+        BinaryXml.decode(bytes, ::readAttributes, { depth, _, attr -> depth != 0 || attr.local in rootFields }, ::invalidValue) { event ->
             when (event) {
                 is XmlEvent.Start -> start(event)
                 is XmlEvent.End -> end(event.depth)
@@ -81,7 +81,7 @@ internal class ManifestReader(
             }
         }
         return ApkManifest(
-            identity, query, sdk, application, permissions.takeIf { query.permissions },
+            identity.copy(usesSplits = buildList { addAll(splits) }), query, sdk, application, permissions.takeIf { query.permissions },
             features.takeIf { query.features }, components.takeIf { query.components },
             appMetadata.takeIf { query.metadata },
         )

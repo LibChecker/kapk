@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 internal interface BoundedSource {
     val maxWindowBytes: Int
     val size: Long
+    fun bytesInPage(offset: Long): Int
     fun slice(offset: Long, length: Long): BoundedSource
     suspend fun window(offset: Long, count: Int): BinaryReader
     suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit)
@@ -39,6 +40,11 @@ internal class ReadSession(
         private val depth: Int,
     ) : BoundedSource {
         override val maxWindowBytes get() = budget.maxWindowBytes
+
+        override fun bytesInPage(offset: Long): Int {
+            checkRange(size, offset, 0)
+            return minOf(size - offset, pageSize - (base + offset) % pageSize).toInt()
+        }
 
         override fun slice(offset: Long, length: Long): BoundedSource {
             check(!closed)

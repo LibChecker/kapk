@@ -7,7 +7,6 @@ import io.github.libchecker.kapk.io.ReadBudget
 import io.github.libchecker.kapk.io.ReadSession
 import io.github.libchecker.kapk.io.checkRange
 import io.github.libchecker.kapk.io.inflateBytes
-import io.github.libchecker.kapk.zip.AmbiguousEntry
 import io.github.libchecker.kapk.zip.ZipArchive
 import io.github.libchecker.kapk.zip.ZipEntry
 import kotlinx.coroutines.currentCoroutineContext
@@ -62,7 +61,7 @@ object Apk {
         budget: ReadBudget = ReadBudget(options.inputBytes, options.outputBytes),
     ): ApkArchive {
         try {
-            val session = ReadSession(source, budget)
+            val session = ReadSession(source, budget, pageSize = if (options.selective) 16384 else 65536)
             val zip = ZipArchive.open(session.root, options.maxEntries, options.maxNameBytes)
             return ApkArchive(source, session, zip, options)
         } catch (failure: Throwable) {
@@ -103,19 +102,15 @@ class ApkArchive internal constructor(
     internal val options: ApkOptions,
 ) : AutoCloseable {
     private var closed = false
+    private val identityLock = Mutex()
+    private var identity: ParseResult.Complete<ApkManifest>? = null
     val resources = ApkResources(this)
 
     internal fun checkOpen() = check(!closed) { "Archive closed" }
 
     internal suspend fun entry(name: String): ZipEntry {
         checkOpen()
-        val entry = if (options.selective) {
-            val found = zip.select { it.name == name }
-            if (found.size > 1) throw AmbiguousEntry(name)
-            found.singleOrNull()
-        } else {
-            zip.index().find(name)
-        }
+        val entry = if (options.selective) zip.find(name) else zip.index().find(name)
         return entry ?: throw ApkException(ParseIssue(IssueKind.MISSING, "Missing entry: $name"))
     }
 
@@ -123,7 +118,19 @@ class ApkArchive internal constructor(
         zip.readBytes(entry(name), options.maxBufferBytes)
     }
 
-    suspend fun readManifest(query: ManifestQuery = ManifestQuery.Basic): ParseResult<ApkManifest> =
+    suspend fun readManifest(query: ManifestQuery = ManifestQuery.Basic): ParseResult<ApkManifest> {
+        checkOpen()
+        if (query != ManifestQuery.Identity) return decodeManifest(query)
+        return identityLock.withLock {
+            currentCoroutineContext().ensureActive()
+            identity ?: decodeManifest(query).also {
+                currentCoroutineContext().ensureActive()
+                if (it is ParseResult.Complete) identity = it
+            }
+        }
+    }
+
+    private suspend fun decodeManifest(query: ManifestQuery): ParseResult<ApkManifest> =
         parse { issues ->
             val bytes = zip.readBytes(entry("AndroidManifest.xml"), minOf(options.maxManifestBytes, options.maxBufferBytes))
             ManifestReader(query, issues).read(bytes)
@@ -133,6 +140,7 @@ class ApkArchive internal constructor(
     override fun close() {
         if (closed) return
         closed = true
+        identity = null
         resources.clear()
         session.close()
         source.close()
