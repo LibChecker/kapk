@@ -57,7 +57,7 @@ internal class ExtraFields private constructor(
     fun name(raw: ByteArray, flags: Int): String? {
         val path = unicode
         if (flags and 0x800 == 0 && path != null && path.remaining > 5 &&
-            path.readU8() == 1 && path.readU32Le() == Crc32().apply { update(raw) }.value
+            path.readU8() == 1 && path.readU32Le() == crc32().apply { update(raw) }.value
         ) {
             path.readBytes(path.remaining).utf8()?.let { return it }
         }

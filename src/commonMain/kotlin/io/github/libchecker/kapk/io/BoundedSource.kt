@@ -14,6 +14,9 @@ internal interface BoundedSource {
     suspend fun pageWindow(offset: Long, count: Int): PageWindow
     suspend fun window(offset: Long, count: Int): BinaryReader
     suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit)
+    suspend fun inflateInto(
+        offset: Long, count: Long, bytes: ByteArray, length: Int, consume: (Int, Int) -> Unit,
+    ): Int
 }
 
 /** Borrows the archive. Close after all queries finish, before closing the archive. */
@@ -116,14 +119,30 @@ internal class ReadSession(
         }
 
         /** Reserve the compressed range up front. A failed or cancelled decode still costs input. */
+        private suspend fun reserve(offset: Long, count: Long) = lock.withLock {
+            check(!closed)
+            checkRange(size, offset, count)
+            currentCoroutineContext().ensureActive()
+            budget.reserveInput(count)
+        }
+
+        override suspend fun inflateInto(
+            offset: Long, count: Long, bytes: ByteArray, length: Int, consume: (Int, Int) -> Unit,
+        ): Int {
+            val context = currentCoroutineContext()
+            val target = InflateTarget(bytes, length, { n ->
+                context.ensureActive()
+                lock.withLock { budget.chargeOutput(n) }
+            }, consume)
+            reserve(offset, count)
+            source.inflateInto(base + offset, count, target)
+            context.ensureActive()
+            return target.written
+        }
+
         override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
             val context = currentCoroutineContext()
-            lock.withLock {
-                check(!closed)
-                checkRange(size, offset, count)
-                context.ensureActive()
-                budget.reserveInput(count)
-            }
+            reserve(offset, count)
             source.inflateTo(base + offset, count) { chunk ->
                 context.ensureActive()
                 lock.withLock { budget.chargeOutput(chunk.size) }

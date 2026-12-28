@@ -157,12 +157,33 @@ internal class ZipArchive private constructor(
         require(entry.owner === owner && limit >= 0)
         if (entry.size > limit) throw BudgetExceeded(Limit.WINDOW)
         val result = ByteArray(entry.size.toInt())
+        if (entry.isDeflated) {
+            readDeflated(entry, result)
+            return result
+        }
         var cursor = 0
         readTo(entry) {
             it.copyInto(result, cursor)
             cursor += it.size
         }
         return result
+    }
+
+    /** The caller owns the array and may reuse it only after all consumers finish. */
+    suspend fun readDeflated(entry: ApkEntry, bytes: ByteArray) {
+        require(entry.owner === owner && entry.isDeflated && entry.size <= bytes.size)
+        if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
+        val checksum = crc32()
+        val count = source.inflateInto(dataOffset(entry), entry.compressedSize, bytes, entry.size.toInt()) { at, n ->
+            checksum.update(bytes, at, n)
+        }
+        verify(entry, count.toLong(), checksum.value)
+    }
+
+    private fun verify(entry: ApkEntry, delivered: Long, crc: Long) {
+        if (delivered != entry.size || crc != entry.crc32) {
+            throw ApkException(ParseIssue(IssueKind.INTEGRITY, "ZIP size or CRC mismatch"))
+        }
     }
 
     /** Verify size and CRC only after all output has been consumed successfully. */
@@ -172,7 +193,7 @@ internal class ZipArchive private constructor(
         if (entry.method != 0 && entry.method != 8) {
             throw UnsupportedOperationException("ZIP compression method ${entry.method}")
         }
-        val crc = Crc32()
+        val crc = crc32()
         var delivered = 0L
         suspend fun consume(bytes: ByteArray) {
             require(bytes.size <= entry.size - delivered) { "ZIP entry exceeds declared size" }
@@ -190,8 +211,6 @@ internal class ZipArchive private constructor(
             source.inflateTo(dataOffset(entry), entry.compressedSize, ::consume)
         }
         currentCoroutineContext().ensureActive()
-        if (delivered != entry.size || crc.value != entry.crc32) {
-            throw ApkException(ParseIssue(IssueKind.INTEGRITY, "ZIP size or CRC mismatch"))
-        }
+        verify(entry, delivered, crc.value)
     }
 }

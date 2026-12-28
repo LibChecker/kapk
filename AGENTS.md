@@ -194,6 +194,13 @@ timings. See [DEX measurements](benchmarks/README.md#dex-measurements).
 - Share the DEX view across projections, but never share a numeric ID
   across logical files. Close each borrowed view on return, failure and
   cancellation. Compressed code queries need bounded random access.
+- A traversal can reuse its private output array after the previous
+  borrowed view closes. Clip each reader to its entry's declared size.
+  Standalone views and public streaming callbacks must never receive a
+  buffer that a later read can overwrite.
+- Direct inflation still reserves compressed input and charges output
+  before accepting it. Check cancellation between blocks and verify
+  size and CRC on completion. Keep prefix reads separate.
 - Only publish a complete caller index. Its budget is independent of the
   APK input and inflation limits. A single reader can hold up to four
   immutable, entry-clipped page windows for interleaved DEX tables.

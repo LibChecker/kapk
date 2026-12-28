@@ -296,6 +296,12 @@ Both readers use paged access for stored entries. A random-access query
 on a deflated entry needs space for its uncompressed contents. Set
 `ApkOptions.maxBufferBytes` to control that allocation.
 
+An archive DEX traversal reuses its output buffer after each borrowed
+view closes. Android and JVM file and byte-array inputs can inflate
+directly into that buffer and use the platform CRC32 implementation.
+Independent `openDex` views keep their own storage. The cumulative
+`outputBytes` limit still counts every decompressed byte.
+
 ### Read selected DEX values
 
 Use `apk.hasClass("kotlin.Metadata")`, `apk.hasClassPrefix("androidx.compose.")`

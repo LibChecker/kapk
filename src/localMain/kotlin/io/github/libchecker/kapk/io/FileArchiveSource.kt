@@ -13,7 +13,7 @@ import okio.Timeout
 import okio.inflate
 import okio.use
 
-internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : ArchiveSource {
+internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : BufferedArchiveSource {
     private val handle = fileSystem.openReadOnly(path)
     override val size = try {
         handle.size()
@@ -24,21 +24,25 @@ internal class FileArchiveSource(fileSystem: FileSystem, path: Path) : ArchiveSo
 
     override suspend fun readAt(offset: Long, count: Int): ByteArray {
         checkRange(size, offset, count.toLong())
+        return ByteArray(count).also { readInto(offset, it, count) }
+    }
+
+    override suspend fun readInto(offset: Long, destination: ByteArray, count: Int) {
+        checkRange(size, offset, count.toLong())
+        require(count <= destination.size)
         val context = currentCoroutineContext()
         context.ensureActive()
         if (count == 0) {
             handle.size() // Also enforce the closed-handle check for an empty range.
-            return byteArrayOf()
+            return
         }
-        val bytes = ByteArray(count)
         var done = 0
         while (done < count) {
             context.ensureActive()
-            val n = handle.read(offset + done, bytes, done, minOf(count - done, 65536))
+            val n = handle.read(offset + done, destination, done, minOf(count - done, 65536))
             if (n <= 0) throw EOFException()
             done += n
         }
-        return bytes
     }
 
     override suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {

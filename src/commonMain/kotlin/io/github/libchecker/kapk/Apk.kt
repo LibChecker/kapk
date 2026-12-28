@@ -1,7 +1,9 @@
 package io.github.libchecker.kapk
 
 import io.github.libchecker.kapk.io.ArchiveSource
+import io.github.libchecker.kapk.io.BufferedArchiveSource
 import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.InflateTarget
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.ReadBudget
 import io.github.libchecker.kapk.io.ReadSession
@@ -99,7 +101,12 @@ object Apk {
     }
 }
 
-private fun ByteArray.source(): ArchiveSource = object : ArchiveSource {
+private fun ByteArray.source(): ArchiveSource = object : BufferedArchiveSource {
+    override suspend fun readInto(offset: Long, destination: ByteArray, count: Int) {
+        checkRange(size, offset, count.toLong())
+        copyInto(destination, 0, offset.toInt(), offset.toInt() + count)
+    }
+
     override val size = this@source.size.toLong()
     override suspend fun readAt(offset: Long, count: Int): ByteArray {
         checkRange(size, offset, count.toLong())
@@ -206,6 +213,12 @@ class ApkArchive internal constructor(
                     checkOpen()
                     checkRange(size, offset, count)
                     source.inflateTo(start + offset, count, emit)
+                }
+
+                override suspend fun inflateInto(offset: Long, count: Long, target: InflateTarget) {
+                    checkOpen()
+                    checkRange(size, offset, count)
+                    source.inflateInto(start + offset, count, target)
                 }
 
                 override fun close() = Unit

@@ -1,12 +1,20 @@
 package io.github.libchecker.kapk.zip
 
-internal class Crc32 {
-    private var state = -1
-    val value get() = state.inv().toLong() and MAX32
+internal interface Checksum {
+    val value: Long
+    fun update(bytes: ByteArray, offset: Int = 0, count: Int = bytes.size - offset)
+}
 
-    fun update(bytes: ByteArray) {
+internal expect fun crc32(): Checksum
+
+internal class Crc32 : Checksum {
+    private var state = -1
+    override val value get() = state.inv().toLong() and MAX32
+
+    override fun update(bytes: ByteArray, offset: Int, count: Int) {
+        require(offset >= 0 && count >= 0 && offset <= bytes.size - count)
         var crc = state
-        for (byte in bytes) crc = (crc ushr 8) xor table[(crc xor byte.toInt()) and 255]
+        for (i in offset until offset + count) crc = (crc ushr 8) xor table[(crc xor bytes[i].toInt()) and 255]
         state = crc
     }
 

@@ -8,6 +8,9 @@ internal interface ArchiveSource : AutoCloseable {
 
     /** Delivers raw DEFLATE output in order. Each call has its own inflater. */
     suspend fun inflateTo(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit)
+
+    suspend fun inflateInto(offset: Long, count: Long, target: InflateTarget) =
+        inflateTo(offset, count) { target.accept(it.size, it) }
 }
 
 internal fun checkRange(size: Long, offset: Long, count: Long) {

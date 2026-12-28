@@ -1,6 +1,6 @@
 package io.github.libchecker.kapk
 
-import io.github.libchecker.kapk.binary.dexInput
+import io.github.libchecker.kapk.binary.DexBuffer
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.zip.AmbiguousEntry
@@ -43,12 +43,13 @@ suspend fun ApkArchive.visitDexFiles(
     scope: DexEntryScope = DexEntryScope.ROOT,
     limits: DexLimits = DexLimits(),
     visit: suspend (DexFile, DexView) -> DexFileVisit,
-): ParseResult<DexFilesVisited> = visitFiles(scope, limits, null, visit)
+): ParseResult<DexFilesVisited> = visitFiles(scope, limits, null, false, visit)
 
 private suspend fun ApkArchive.visitFiles(
     scope: DexEntryScope,
     limits: DexLimits,
     split: String?,
+    exhaustive: Boolean,
     visit: suspend (DexFile, DexView) -> DexFileVisit,
 ): ParseResult<DexFilesVisited> {
     val entries = try {
@@ -57,6 +58,15 @@ private suspend fun ApkArchive.visitFiles(
         return ParseResult.Failure(e.asIssue())
     }
     val context = currentCoroutineContext()
+    // Only queries that require every DEX pre-size the workspace.
+    var capacity = 0
+    if (exhaustive) for (entry in entries) {
+        context.ensureActive()
+        if (entry.isDeflated && entry.size <= options.maxBufferBytes) {
+            capacity = maxOf(capacity, entry.size.toInt())
+        }
+    }
+    val buffer = DexBuffer(this, capacity)
     val issues = mutableListOf<ParseIssue>()
     var logical = 0
     var physical = 0
@@ -66,7 +76,7 @@ private suspend fun ApkArchive.visitFiles(
         val path = requireNotNull(entry.name)
         try {
             physical++
-            val input = dexInput(entry)
+            val input = buffer.read(entry)
             var offset = 0L
             do {
                 if (logical >= options.maxEntries) throw BudgetExceeded(Limit.ENTRIES)
@@ -121,8 +131,9 @@ private suspend fun scanArchives(
     var entries = 0
     var logical = 0
     var stopped = false
+    val exhaustive = query.annotations != null || query.stringPrefixes.isNotEmpty()
     for ((split, archive) in archives) {
-        val visited = archive.visitFiles(scope, limits, split) { file, view ->
+        val visited = archive.visitFiles(scope, limits, split, exhaustive) { file, view ->
             val projected = query.copy(groups = pending, poolStrings = remainingStrings)
             val result = view.scan(projected)
             val value = when (result) {
@@ -141,8 +152,7 @@ private suspend fun scanArchives(
                 for (key in value.matches.keys) pending.remove(key)
                 for (string in value.strings) remainingStrings.remove(string)
             }
-            val done = pending.isEmpty() && remainingStrings.isEmpty() &&
-                query.annotations == null && query.stringPrefixes.isEmpty()
+            val done = pending.isEmpty() && remainingStrings.isEmpty() && !exhaustive
             if (done || issues.size >= 1024) DexFileVisit.STOP else DexFileVisit.CONTINUE
         }
         val summary = visited.collect(split, issues)
