@@ -97,6 +97,22 @@ BinaryXml.visit(xmlBytes) { event ->
 }
 ```
 
+## Inspect a set of APKs
+
+`ApkSet.borrow(base, splits)` takes open archives and checks package names,
+version codes, split names, and dependencies. Keep the archives open while
+you use the set. Close them yourself when you finish. Exact locale matches
+across all members take precedence over unqualified values. Resolved values
+and native library records carry their source split.
+
+`apk.nativeLibraries()` lists direct children of `lib/<abi>/` and reports
+the offset of the first data byte. `zipAligned16KiB` is null for compressed
+entries. ELF load segment alignment needs a separate check.
+
+`apk.signingInfo()` reports JAR signature file indicators and APK Signing
+Block IDs. The result is always `NOT_VERIFIED`. Checking package metadata
+does not establish signer identity or whether the APK can be installed.
+
 ## First release
 
 The first release targets Android, desktop JVM, macOS on Apple silicon
@@ -134,10 +150,6 @@ the text separately. A damaged resource table should still leave the
 package name and original label reference available.
 
 ## Later work
-
-Later milestones cover explicit base and split APK
-sets, native library offsets, and signing block inspection.
-Finding a signing block alone cannot establish that a signature is valid.
 
 APKS and XAPK member selection, DEX analysis, and ELF segment inspection
 are separate follow-up projects. APK installation, editing, and repackaging

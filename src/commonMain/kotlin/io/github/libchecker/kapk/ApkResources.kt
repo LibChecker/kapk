@@ -23,6 +23,7 @@ data class ResourceValue(
     val key: String,
     val config: ResourceConfig,
     val value: AndroidValue,
+    val splitName: String? = null,
 )
 
 class ApkResources internal constructor(private val archive: ApkArchive) {
