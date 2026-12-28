@@ -2,6 +2,7 @@ package io.github.libchecker.kapk
 
 import io.github.libchecker.kapk.binary.DexPageInput
 import io.github.libchecker.kapk.binary.checkedInt
+import io.github.libchecker.kapk.dex.DescriptorBlock
 import io.github.libchecker.kapk.dex.DescriptorStream
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -36,15 +37,26 @@ suspend fun ApkArchive.visitDexClasses(
         classes++
         visit(file, ordinal, descriptor)
     }
+    val inflater by lazy(LazyThreadSafetyMode.NONE) { session.root.blockInflater() }
+    val first by lazy(LazyThreadSafetyMode.NONE) { ByteArray(8192) }
+    val bulk by lazy(LazyThreadSafetyMode.NONE) { ByteArray(64 * 1024) }
     for (entry in entries) {
         currentCoroutineContext().ensureActive()
         try {
             val path = requireNotNull(entry.name)
             visited++
-            val complete = if (entry.method == 0) {
-                storedClasses(entry, limits, emit)
-            } else {
-                forwardClasses(entry, limits, maxTableBytes, emit)
+            val blocks = if (entry.isDeflated) inflater else null
+            val complete = when {
+                entry.isStored -> storedClasses(entry, limits, emit)
+                blocks == null -> forwardClasses(entry, limits, maxTableBytes, emit)
+                else -> zip.readBlocks(entry, blocks, bulk) { input ->
+                    val reader = DescriptorStream(entry.size, limits, maxTableBytes) {
+                        // Limit read-ahead for early hits. The cursor consumes a block before requesting another.
+                        val bytes = if (classes < 64) first else bulk
+                        DescriptorBlock(bytes, input.read(bytes))
+                    }
+                    reader.visit(path, emit)
+                }
             }
             currentCoroutineContext().ensureActive()
             if (!complete) {
@@ -104,7 +116,11 @@ private suspend fun ApkArchive.forwardClasses(
         }
     }
     try {
-        val reader = DescriptorStream(chunks, entry.size, limits, maxTableBytes)
+        val reader = DescriptorStream(entry.size, limits, maxTableBytes) {
+            val chunk = chunks.receiveCatching()
+            chunk.exceptionOrNull()?.let { throw it }
+            DescriptorBlock(requireNotNull(chunk.getOrNull()) { "Truncated DEX stream" })
+        }
         val complete = reader.visit(requireNotNull(entry.name), emit)
         if (complete) {
             // Drain through CRC validation. A requested early exit cancels the inflater instead.

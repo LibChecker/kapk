@@ -44,3 +44,39 @@ internal actual suspend fun BufferedArchiveSource.inflateBuffered(
         inflater.end()
     }
 }
+
+/** Reuse the input workspace across entries, but scope zlib state to one physical stream. */
+internal actual fun BufferedArchiveSource.blockInflater(): BlockInflater? {
+    val input = ByteArray(INFLATE_BLOCK)
+    return BlockInflater { offset, count, consume ->
+        checkRange(size, offset, count)
+        val context = currentCoroutineContext()
+        val inflater = Inflater(true)
+        var supplied = 0L
+        try {
+            consume(BlockReader { destination ->
+                var n = 0
+                while (n == 0 && !inflater.finished()) {
+                    context.ensureActive()
+                    if (inflater.needsInput() && supplied < count) {
+                        val length = minOf(input.size.toLong(), count - supplied).toInt()
+                        readInto(offset + supplied, input, length)
+                        inflater.setInput(input, 0, length)
+                        supplied += length
+                    }
+                    n = try {
+                        inflater.inflate(destination)
+                    } catch (e: DataFormatException) {
+                        throw IllegalArgumentException("Invalid DEFLATE stream", e)
+                    }
+                    if (n == 0 && !inflater.finished()) {
+                        require(inflater.needsInput() && supplied < count) { "Invalid or truncated DEFLATE stream" }
+                    }
+                }
+                n
+            })
+        } finally {
+            inflater.end()
+        }
+    }
+}

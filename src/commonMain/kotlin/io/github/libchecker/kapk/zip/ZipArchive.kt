@@ -5,6 +5,8 @@ import io.github.libchecker.kapk.ApkException
 import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.io.BinaryReader
+import io.github.libchecker.kapk.io.BlockInflater
+import io.github.libchecker.kapk.io.BlockReader
 import io.github.libchecker.kapk.io.BoundedSource
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
@@ -241,6 +243,32 @@ internal class ZipArchive private constructor(
     private fun verify(entry: ApkEntry, delivered: Long, crc: Long) {
         if (delivered != entry.size || crc != entry.crc32) {
             throw ApkException(ParseIssue(IssueKind.INTEGRITY, "ZIP size or CRC mismatch"))
+        }
+    }
+
+    /** The caller can stop early. Only a complete traversal drains and verifies the entry. */
+    suspend fun readBlocks(
+        entry: ApkEntry,
+        inflater: BlockInflater,
+        buffer: ByteArray,
+        visit: suspend (BlockReader) -> Boolean,
+    ): Boolean {
+        require(entry.owner === owner && entry.isDeflated)
+        if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
+        val crc = crc32()
+        var delivered = 0L
+        return inflater.inflate(dataOffset(entry), entry.compressedSize) { input ->
+            val reader = BlockReader { bytes ->
+                val count = input.read(bytes)
+                require(count <= entry.size - delivered) { "ZIP entry exceeds declared size" }
+                crc.update(bytes, 0, count)
+                delivered += count
+                count
+            }
+            if (!visit(reader)) return@inflate false
+            while (reader.read(buffer) != 0) currentCoroutineContext().ensureActive()
+            verify(entry, delivered, crc.value)
+            true
         }
     }
 

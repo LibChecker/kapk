@@ -10,21 +10,24 @@ import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.checkRange
 import io.github.libchecker.kapk.userCallback
-import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+
+/** Valid until the next request. The last block can be shorter than its storage. */
+internal class DescriptorBlock(val bytes: ByteArray, val length: Int = bytes.size)
 
 /**
  * Read the string/type ID tables and project just the class descriptor offsets.
  * Sorting (offset, class ordinal) lets the inflater move strictly forward.
  */
 internal class DescriptorStream(
-    private val chunks: ReceiveChannel<ByteArray>,
     private val size: Long,
     private val limits: DexLimits,
     private val tableBudget: Int,
+    private val nextBlock: suspend () -> DescriptorBlock,
 ) : BinaryInput {
     private var buffer = byteArrayOf()
+    private var blockLength = 0
     private var start = 0L
     private var position = 0L
     private var charsLeft = limits.maxStringChars
@@ -33,12 +36,13 @@ internal class DescriptorStream(
     private suspend fun seek(at: Long) {
         if (at < position) throw UnsupportedOperationException("DEX requires random access")
         require(at < size)
-        while (at - start >= buffer.size) {
+        while (at - start >= blockLength) {
             currentCoroutineContext().ensureActive()
-            start += buffer.size
-            val chunk = chunks.receiveCatching()
-            chunk.exceptionOrNull()?.let { throw it }
-            buffer = requireNotNull(chunk.getOrNull()) { "Truncated DEX stream" }
+            start += blockLength
+            val block = nextBlock()
+            require(block.length in 1..block.bytes.size) { "Truncated DEX stream" }
+            buffer = block.bytes
+            blockLength = block.length
         }
         position = at
     }
@@ -47,7 +51,9 @@ internal class DescriptorStream(
         checkRange(size, offset, count.toLong())
         seek(offset)
         val local = (offset - start).toInt()
-        if (count <= buffer.size - local) {
+        // DexReader keeps the initial header alive while reading the DEX 041 extension.
+        // Table windows are consumed synchronously before the next block can overwrite them.
+        if (offset != 0L && count <= blockLength - local) {
             position += count
             return BinaryReader(buffer, local, count)
         }
@@ -56,7 +62,7 @@ internal class DescriptorStream(
         while (used < count) {
             seek(offset + used)
             val from = (position - start).toInt()
-            val n = minOf(buffer.size - from, count - used)
+            val n = minOf(blockLength - from, count - used)
             buffer.copyInto(bytes, used, from, from + n)
             used += n
         }
@@ -79,7 +85,7 @@ internal class DescriptorStream(
         // A raw zero terminates MUTF-8, including when the decoded value contains U+0000.
         seek(at)
         val local = (at - start).toInt()
-        val available = minOf(buffer.size.toLong() - local, end - at).toInt()
+        val available = minOf(blockLength.toLong() - local, end - at).toInt()
         if (available >= 5) {
             val cursor = BinaryReader(buffer, local, available)
             val length = cursor.uleb()
@@ -112,7 +118,7 @@ internal class DescriptorStream(
             require(position < end)
             seek(position)
             val from = (position - start).toInt()
-            val until = minOf(buffer.size.toLong(), end - start).toInt()
+            val until = minOf(blockLength.toLong(), end - start).toInt()
             var to = from
             while (to < until && buffer[to] != 0.toByte()) to++
             val n = to - from

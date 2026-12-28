@@ -1,6 +1,8 @@
 package io.github.libchecker.kapk
 
 import io.github.libchecker.kapk.binary.binaryInput
+import io.github.libchecker.kapk.dex.DescriptorBlock
+import io.github.libchecker.kapk.dex.DescriptorStream
 import io.github.libchecker.kapk.zip.ZipFixture
 import io.github.libchecker.kapk.zip.patch
 import io.github.libchecker.kapk.zip.u32
@@ -81,6 +83,23 @@ class DexStreamTest {
                 apk.visitDexClasses { _, _, _ -> throw CancellationException("cancel") }
             }
         }
+    }
+
+    @Test
+    fun aSplitDex041HeaderSurvivesReuseOfTheFirstBlock() = runTest {
+        val header = ByteArray(120).patch(32, 120).patch(36, 120).patch(40, 0x12345678).patch(112, 120)
+        "dex\n041\u0000".encodeToByteArray().copyInto(header)
+        val workspace = ByteArray(112)
+        var at = 0
+        val reader = DescriptorStream(120, DexLimits(), 0) {
+            val length = minOf(workspace.size, header.size - at)
+            workspace.fill(-1)
+            header.copyInto(workspace, 0, at, at + length)
+            at += length
+            DescriptorBlock(workspace, length)
+        }
+        assertTrue(reader.visit("classes.dex") { _, _, _ -> error("empty DEX") })
+        assertEquals(header.size, at)
     }
 
     @Test

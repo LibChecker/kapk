@@ -34,3 +34,15 @@ internal interface BufferedArchiveSource : ArchiveSource {
 }
 
 internal expect suspend fun BufferedArchiveSource.inflateBuffered(offset: Long, count: Long, target: InflateTarget)
+
+/** Private to one traversal. A block is borrowed only until the next read. */
+internal fun interface BlockReader {
+    /** Returns zero only at the end of the DEFLATE stream. */
+    suspend fun read(destination: ByteArray): Int
+}
+
+internal fun interface BlockInflater {
+    suspend fun inflate(offset: Long, count: Long, consume: suspend (BlockReader) -> Boolean): Boolean
+}
+
+internal expect fun BufferedArchiveSource.blockInflater(): BlockInflater?
