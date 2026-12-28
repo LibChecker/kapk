@@ -136,6 +136,10 @@ targets.
 - Preserve optional malformed string keys in partial results. Keep package
   identity checks strict. Never substitute a raw string for an invalid typed
   string, or an inferred boolean for an unresolved reference.
+- Keep the zero-size `TYPE_INT_HEX` exception local to fixed 20-byte XML
+  attributes with a zero reserved byte. The enclosing record supplies the
+  exact eight-byte value boundary. ARSC and XML text still require valid
+  value lengths.
 
 ## ZIP queries
 

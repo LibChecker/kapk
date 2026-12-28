@@ -164,7 +164,7 @@ object BinaryXml {
                                             report(attr, line)
                                             null
                                         }
-                                        val bits = field.valueBits()
+                                        val bits = field.valueBits(xmlAttribute = true)
                                         val value = try {
                                             bits.withText(strings)
                                         } catch (e: Exception) {

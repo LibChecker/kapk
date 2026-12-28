@@ -14,9 +14,15 @@ data class AndroidValue(val type: Int, val data: Int, val text: String? = null) 
     fun asBoolean(): Boolean? = if (type in 16..18) data != 0 else null
 }
 
-internal fun BinaryReader.valueBits(): AndroidValue {
+internal fun BinaryReader.valueBits(xmlAttribute: Boolean = false): AndroidValue {
     val size = readU16Le()
-    require(size >= 8 && size - 2 <= remaining)
+    // Some writers leave size zero on TYPE_INT_HEX. Only an exact 20-byte XML
+    // attribute independently establishes the value boundary. ARSC and text stay strict.
+    if (size == 0 && xmlAttribute && remaining == 6) {
+        require(readU8() == 0 && readU8() == 0x11) { "Invalid zero-size XML attribute" }
+        return AndroidValue(0x11, readU32Le().toInt())
+    }
+    require(size >= 8 && size - 2 <= remaining) { "Invalid Android value size $size" }
     skip(1)
     val type = readU8()
     val data = readU32Le()

@@ -1,7 +1,11 @@
 package io.github.libchecker.kapk.binary
 
 import io.github.libchecker.kapk.ANDROID_NAMESPACE
+import io.github.libchecker.kapk.ApkManifest
 import io.github.libchecker.kapk.BinaryXml
+import io.github.libchecker.kapk.ManifestQuery
+import io.github.libchecker.kapk.io.BinaryReader
+import io.github.libchecker.kapk.valueBits
 import io.github.libchecker.kapk.XmlEvent
 import io.github.libchecker.kapk.XmlName
 import io.github.libchecker.kapk.baseApk
@@ -60,6 +64,29 @@ class BinaryXmlTest {
         assertEquals(1, app.depth)
         assertEquals(false, app.attributes.single { it.name.local == "debuggable" }.value.boolean)
         assertEquals(0x7f020001, app.attributes.single { it.name.local == "label" }.value.reference)
+    }
+
+    @Test
+    fun acceptsOnlyCompleteFixedWidthHexAttributesWithAnOmittedSize() = runTest {
+        val xml = fixtureEntry("AndroidManifest.xml")
+        val at = 2176 + 36 + 12 // versionCode Res_value in the first 20-byte attribute.
+        val hex = xml.patch(at, 0, 2).patch(at + 3, 0x11, 1)
+        val full = ApkManifest.read(hex, ManifestQuery.Full).getOrThrow()
+        assertEquals(8589934634L, full.identity.versionCode)
+        val version = full.rootAttributes!!.single { it.name.local == "versionCode" }
+        assertEquals(0x11, version.value.type)
+        assertEquals(42, version.value.integer)
+        for (bad in listOf(
+            hex.patch(at, 7, 2), hex.patch(at + 2, 1, 1), hex.patch(at + 3, 3, 1),
+            hex.patch(at + 3, 1, 1), hex.patch(at + 3, 0x10, 1),
+        )) {
+            assertFailsWith<IllegalArgumentException> { BinaryXml.visit(bad) {} }
+        }
+        val value = hex.copyOfRange(at, at + 8)
+        assertFailsWith<IllegalArgumentException> { BinaryReader(value).valueBits() }
+        for (length in listOf(7, 9)) {
+            assertFailsWith<IllegalArgumentException> { BinaryReader(value.copyOf(length)).valueBits(xmlAttribute = true) }
+        }
     }
 
     @Test
