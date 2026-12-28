@@ -36,6 +36,9 @@ data class DexScanQuery(
     val maxPrefixMatchChars: Int = 16384,
 ) {
     init {
+        require(groups.isNotEmpty() || annotations != null || stringPrefixes.isNotEmpty() || poolStrings.isNotEmpty()) {
+            "A DEX scan needs a group, annotations or a string projection"
+        }
         require(groups.values.none { it.isEmpty() } && maxPrefixMatchChars >= 0)
     }
 }

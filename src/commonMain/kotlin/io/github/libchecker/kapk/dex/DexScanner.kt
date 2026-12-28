@@ -200,7 +200,7 @@ internal class DexScanner(
     }
 }
 
-private fun IntArray.containsId(id: Int): Boolean {
+internal fun IntArray.containsId(id: Int): Boolean {
     var lo = 0
     var hi = lastIndex
     while (lo <= hi) {

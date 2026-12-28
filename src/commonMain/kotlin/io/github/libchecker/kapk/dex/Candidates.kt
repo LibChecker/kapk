@@ -41,7 +41,7 @@ internal class Candidates(private val dex: DexAccess) {
 
     private suspend fun stringId(value: String) = strings.getOrPut(value) { dex.findString(value) ?: -1 }
 
-    private suspend fun ownerId(name: String): Int = owners.getOrPut(name) {
+    suspend fun ownerId(name: String): Int = owners.getOrPut(name) {
         val target = stringId(name)
         if (target < 0) return@getOrPut -1
         var low = 0
@@ -59,7 +59,7 @@ internal class Candidates(private val dex: DexAccess) {
         -1
     }
 
-    private suspend fun matchingMethods(pattern: DexMethodPattern): List<Int> = methods.getOrPut(pattern) {
+    suspend fun matchingMethods(pattern: DexMethodPattern): List<Int> = methods.getOrPut(pattern) {
         val owner = ownerId(pattern.owner)
         val name = stringId(pattern.name)
         if (owner < 0 || name < 0) return@getOrPut emptyList()

@@ -275,6 +275,12 @@ on a deflated entry needs space for its uncompressed contents. Set
 
 ### Read selected DEX values
 
+Use `apk.hasClass("kotlin.Metadata")`, `apk.hasClassPrefix("androidx.compose.")`
+and `apk.findClasses("com.example.")` to inspect class definitions. Each
+location includes the file, class ordinal and descriptor. `hasString`
+checks the string pool. `usesString` checks instruction operands.
+Check completeness before treating a missing hit as evidence of absence.
+
 Open one `DexView` when several queries need the same DEX. The view
 shares decoded strings and prototypes. It borrows the APK or the bytes
 passed to `Dex.tryOpen(bytes)`. The original `Dex.open` also returns a result.
@@ -307,14 +313,18 @@ within the same depth and work limits.
 It reports the caller, code-unit offset, width, opcode, and typed operand.
 Switch tables and array payloads each occupy a single record.
 
-For scans that need only a few operands, use the ID visitor. Resolve IDs
-against the same logical DEX before closing the view.
+`findType` and `findMethods` look up table IDs. `findCallers` returns
+actual call sites with caller and target IDs and code-unit offsets.
+For a custom scan, use the ID visitor. Resolve IDs against the same
+logical DEX before closing the view.
 
 ```kotlin
+val pattern = DexMethodPattern("sample.Api", "load", listOf("java.lang.String"))
+val targets = dex.findMethods(pattern).getOrThrow().toSet()
 val refs = DexCodeQuery(references = setOf(DexReferenceKind.METHOD))
 val callers = mutableSetOf<Int>()
 val result = dex.visitReferenceIds(refs) { _, caller, _, _, _, target, _ ->
-    if (target == targetMethodId) callers.add(caller)
+    if (target in targets) callers.add(caller)
     DexVisit.CONTINUE
 }
 ```
@@ -335,18 +345,24 @@ filter a single class must satisfy every nonempty category. A string and
 a call may occur in different methods of that class.
 
 ```kotlin
-val target = DexMethodPattern("Lsample/Api;", "load", listOf("Ljava/lang/String;"))
-val query = DexScanQuery(
-    groups = mapOf(
-        "loader" to listOf(
-            DexClassFilter(ownerPrefix = "Lsample/", strings = setOf("asset"), methods = setOf(target))
-        )
-    ),
-    stringPrefixes = setOf("~~R8"),
-    annotations = DexAnnotationQuery(types = setOf("Lkotlin/Metadata;"), elements = setOf("mv"))
-)
-val evidence = apk.scanDex(query)
+val evidence = apk.scanDex {
+    group("loader") {
+        classPrefix("sample.")
+        string("asset")
+        calls("sample.Api", "load", "java.lang.String")
+    }
+    group("compose") { className("androidx.compose.runtime.Composer") }
+    annotations("kotlin.Metadata") { elements("mv") }
+    stringPrefix("~~R8")
+}
 ```
+
+Use `dexScanQuery { ... }` to reuse a plan across archives. The builder
+accepts Java binary names and DEX descriptors. `Dex.descriptor("int[]")`
+returns `[I`. Repeat a group name to add alternatives. `calls(owner, name)`
+matches any overload and `callsNoArgs(owner, name)` selects zero arguments.
+Use `poolString` for an exact string table lookup. Empty plans are rejected
+before the first read. The lower-level `DexScanQuery` takes descriptors.
 
 Check `evidence` for partial reads before interpreting an unmatched group.
 Each file result includes its split, path, logical header offset and matching
