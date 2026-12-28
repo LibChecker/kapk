@@ -39,6 +39,7 @@ fixture bytes and need no APK downloads.
 | Task | Kotlin entry point |
 | --- | --- |
 | Read one package identity | `Apk.identity(input)` |
+| Read a file overview in one directory scan | `Apk.overview(input, locale = "fr")` |
 | Run several queries on one index | `Apk.open(input).use { apk -> ... }` |
 | Read selected splits in one scope | `Apk.withSet(input, device) { set -> ... }` |
 | Decode a binary manifest supplied by another reader | `ApkManifest.read(xml)` |
@@ -82,6 +83,26 @@ Chrome. The Linux script runs cross-compiled tests in isolated Debian
 containers and needs Docker with ARM64 and x86-64 support. See
 [AGENTS.md](AGENTS.md) for the test fixtures and the optional
 [Android benchmarks](benchmarks/README.md) for reader and R8 comparisons.
+
+## Read an APK overview
+
+```kotlin
+val info = Apk.overview(bytes, locale = "fr").getOrThrow()
+println(info.identity.packageName to info.applicationLabel)
+println(info.dexFiles.sumOf { it.header.classes })
+```
+
+The result includes a Basic manifest, total ZIP entry count, root DEX
+headers, native libraries and their offsets, signing indicators, resource
+locales and the application label. A missing or ambiguous manifest fails
+the query. Damage in an optional section can yield a partial overview.
+Check `issues` before treating an empty list as evidence of absence.
+
+`apk.overview()` on an open archive reuses a complete index if one
+exists. Otherwise it checks the whole directory and keeps only the
+candidates needed for that query. Call `apk.entries()` first if later
+queries also need the full index. A header read does not verify an
+entire DEX file or any signature.
 
 ## Read a manifest
 

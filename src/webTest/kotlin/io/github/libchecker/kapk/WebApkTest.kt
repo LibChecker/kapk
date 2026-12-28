@@ -27,6 +27,7 @@ class WebApkTest {
         for (i in bytes.indices) data[i] = bytes[i]
         assertEquals(Apk.identity(bytes), Apk.identity(file(data)))
         assertEquals(Apk.inspect(bytes), Apk.manifest(file(data)))
+        assertEquals(Apk.overview(bytes, "fr"), Apk.overview(file(data), "fr"))
         Apk.open(file(data)).use { apk ->
             val manifest = apk.readManifest().getOrThrow()
             assertEquals("dev.kapk.fixture", manifest.identity.packageName)

@@ -146,6 +146,9 @@ targets.
 - Use `ZipArchive.select` for a single scan. Use `index()` for repeated
   lookups. Keep directory order and raw names. A duplicate name makes
   `find` ambiguous even when one entry looks valid.
+- Keep overview candidates local to the query. Validate every record
+  and account for Unicode aliases before discarding unrelated names.
+  Never use a filtered list as the archive's complete index.
 - The local header determines the data offset. `storedSource` grants
   bounded random access without a CRC guarantee. Only a successful full
   `readTo` or `readBytes` checks the entry size and CRC.

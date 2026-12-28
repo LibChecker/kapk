@@ -36,11 +36,11 @@ class ApkResources internal constructor(private val archive: ApkArchive) : Resou
         table = null
     }
 
-    private suspend fun table(): ResourceTable {
+    private suspend fun table(candidate: ApkEntry? = null): ResourceTable {
         archive.checkOpen()
         currentCoroutineContext().ensureActive()
         table?.let { return it }
-        val entry = archive.requireEntry("resources.arsc")
+        val entry = candidate ?: archive.requireEntry("resources.arsc")
         val input = archive.binaryInput(entry)
         val loaded = ResourceTable.read(input, entry.size)
         currentCoroutineContext().ensureActive()
@@ -50,7 +50,10 @@ class ApkResources internal constructor(private val archive: ApkArchive) : Resou
 
     /** Locale tags declared by nonempty type chunks, without Android fallback. */
     @Throws(Exception::class)
-    override suspend fun locales(): ParseResult<Set<String>> = parse { lock.withLock { table().locales() } }
+    override suspend fun locales(): ParseResult<Set<String>> = locales(null)
+
+    internal suspend fun locales(candidate: ApkEntry?): ParseResult<Set<String>> =
+        parse { lock.withLock { table(candidate).locales() } }
 
     /** All configurations for this ID. No other resource values are decoded. */
     @Throws(Exception::class)

@@ -4,6 +4,9 @@ import io.github.libchecker.kapk.*
 
 data class AppSummary(val packageName: String, val label: String?, val permissions: List<String>)
 
+suspend fun overview(bytes: ByteArray, locale: String): ParseResult<ApkOverview> =
+    Apk.overview(bytes, locale)
+
 suspend fun summary(bytes: ByteArray, locale: String): ParseResult<AppSummary> =
     Apk.tryOpen(bytes).flatMap { archive ->
         archive.use { apk ->

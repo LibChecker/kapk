@@ -31,7 +31,7 @@ private data class Overview(
     val label: String?,
 )
 
-private suspend fun ApkArchive.overview() = Overview(
+private suspend fun ApkArchive.indexedOverview() = Overview(
     readManifest().getOrThrow(), entries().getOrThrow().size, dexFiles().getOrThrow(),
     nativeLibraries().getOrThrow(), signingInfo().getOrThrow(), resources.locales().getOrThrow(),
     applicationLabel().getOrThrow(),
@@ -122,7 +122,7 @@ internal fun runMarket(mode: String, files: List<File>, allocated: () -> Long) =
             check(identity == Apk.identity(file).getOrThrow())
             val basic = input.fresh("basic", selective) { readManifest().getOrThrow() }
             val full = input.fresh("full", selective) { readManifest(ManifestQuery.Full).getOrThrow() }
-            val overview = input.fresh("overview") { overview() }
+            val overview = input.fresh("overview") { indexedOverview() }
             check(identity == basic.identity && identity == full.identity && basic == overview.manifest)
             file.verify(overview, full)
             println("MARKET data $key package=${identity.packageName} version=${identity.versionName?.text} " +

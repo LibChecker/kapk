@@ -26,3 +26,9 @@ suspend fun <T> Apk.withSet(
     options: ApkOptions = defaultOptions,
     block: suspend (ApkSet) -> ParseResult<T>,
 ): ParseResult<T> = tryOpen(blob, options).useSet(device, block)
+
+suspend fun Apk.overview(
+    blob: Blob,
+    locale: String? = null,
+    options: ApkOptions = defaultOptions,
+): ParseResult<ApkOverview> = tryOpen(blob, options).overviewOnce(locale)

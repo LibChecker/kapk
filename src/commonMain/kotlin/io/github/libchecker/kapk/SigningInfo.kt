@@ -29,11 +29,13 @@ private val magic = "APK Sig Block 42".encodeToByteArray()
 
 /** Reads pair headers immediately before the central directory, skipping signer payloads. */
 @Throws(Exception::class)
-suspend fun ApkArchive.signingInfo(): ParseResult<SigningInfo> = parse { issues ->
+suspend fun ApkArchive.signingInfo(): ParseResult<SigningInfo> = signingInfo(null)
+
+internal suspend fun ApkArchive.signingInfo(candidates: List<ApkEntry>?): ParseResult<SigningInfo> = parse { issues ->
     val schemes = mutableSetOf<SignatureScheme>()
     val ids = mutableListOf<Int>()
     var blockOffset: Long? = null
-    val signatures = matchingEntries { entry ->
+    val signatures = matchingEntries(candidates) { entry ->
         val path = entry.name
         path != null && path.startsWith("META-INF/") && path.indexOf('/', 9) < 0 &&
             (path.endsWith(".RSA", true) || path.endsWith(".DSA", true) || path.endsWith(".EC", true))

@@ -98,10 +98,21 @@ internal class ZipArchive private constructor(
         return selected
     }
 
+    /** Borrow a complete index if present. Never publish a filtered scan as an index. */
+    suspend fun candidates(prefixes: List<ByteArray>): List<ApkEntry> {
+        val cached = lock.withLock { complete }
+        if (cached != null) return cached.entries
+        return buildList {
+            directory.scan(source, owner, maxNameBytes, prefixes = prefixes) { add(it) }
+        }
+    }
+
     suspend fun dataOffset(entry: ApkEntry): Long {
         require(entry.owner === owner) { "Foreign ZIP entry" }
         val at = entry.localHeaderOffset
-        val header = source.field(at, 30)
+        // A header probe should not prefetch an entire 64 KiB page of the payload.
+        val local = source.slice(at, minOf(4096L, directory.offset - at))
+        val header = local.field(0, 30)
         require(header.readU32Le() == 0x04034b50L) { "Invalid local header" }
         header.skip(2)
         require(header.readU16Le() == entry.flags && header.readU16Le() == entry.method)
@@ -115,7 +126,9 @@ internal class ZipArchive private constructor(
         require(nameLength + extraLength <= directory.offset - start)
         val offset = start + nameLength + extraLength
         require(entry.compressedSize <= directory.offset - offset)
-        require(entry.matches(source.field(start, nameLength).readBytes(nameLength)))
+        val name = if (30 + nameLength <= local.size) local.field(30, nameLength)
+        else source.field(start, nameLength)
+        require(entry.matches(name.readBytes(nameLength)))
         if (entry.flags and 8 == 0) {
             require(crc == entry.crc32)
             if (plain == MAX32 || compressed == MAX32) {

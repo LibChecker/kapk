@@ -70,6 +70,7 @@ internal suspend fun ZipDirectory.scan(
     owner: Any,
     maxNameBytes: Long,
     wanted: ByteArray? = null,
+    prefixes: List<ByteArray>? = null,
     visit: (ApkEntry) -> Unit,
 ) {
     val directory = source.slice(offset, size)
@@ -129,9 +130,13 @@ internal suspend fun ZipDirectory.scan(
         // Validate framing and ZIP64 even on a miss. Only a Unicode path can
         // turn different raw bytes into a match or increase the name charge.
         fields.seek(nameStart)
-        if (wanted != null && !extra.mayRename(flags) &&
-            (nameLength != wanted.size || !fields.startsWith(wanted))
-        ) {
+        val skip = when {
+            extra.mayRename(flags) -> false
+            wanted != null -> nameLength != wanted.size || !fields.startsWith(wanted)
+            prefixes != null -> prefixes.none { it.size <= nameLength && fields.startsWith(it) }
+            else -> false
+        }
+        if (skip) {
             cursor += length
             return@repeat
         }

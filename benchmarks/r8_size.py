@@ -10,6 +10,7 @@ import zlib
 parser = argparse.ArgumentParser()
 parser.add_argument("--dex", action="store_true", help="compare DEX call graphs as well")
 parser.add_argument("--scan", action="store_true", help="measure the combined scan and opt-in index")
+parser.add_argument("--overview", action="store_true", help="measure the one-shot APK overview")
 parser.add_argument("--aar", default="build/outputs/aar/kapk.aar")
 args = parser.parse_args()
 
@@ -46,6 +47,17 @@ reader = """
         return manifest.getIdentity().getPackageName();
     }
     public static void close(io.github.libchecker.kapk.ApkArchive apk) { apk.close(); }
+"""
+
+
+overview = """
+    public static Object overview(String path, kotlin.coroutines.Continuation c) throws Exception {
+        return io.github.libchecker.kapk.LocalApkKt.overview(io.github.libchecker.kapk.Apk.INSTANCE,
+            path, null, new io.github.libchecker.kapk.ApkOptions(), c);
+    }
+    public static int count(io.github.libchecker.kapk.ApkOverview result) {
+        return result.getEntryCount() + result.getDexFiles().size() + result.getNativeLibraries().size();
+    }
 """
 
 
@@ -166,3 +178,7 @@ with tempfile.TemporaryDirectory() as tmp:
                             ("class-stream", reader + stream)]:
             raw, compressed = shrink(root / label, code)
             print(f"{label:<16} {raw:>7} {compressed:>7}")
+
+    if args.overview:
+        raw, compressed = shrink(root / "overview", overview)
+        print(f"{'overview':<16} {raw:>7} {compressed:>7}")

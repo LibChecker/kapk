@@ -252,16 +252,19 @@ class ApkArchive internal constructor(
     }
 
     @Throws(Exception::class)
-    suspend fun readManifest(query: ManifestQuery = ManifestQuery.Basic): ParseResult<ApkManifest> {
-        checkOpen()
-        return manifests.read(query) { decodeManifest(query) }
-    }
+    suspend fun readManifest(query: ManifestQuery = ManifestQuery.Basic): ParseResult<ApkManifest> =
+        readManifest(query, null)
 
-    private suspend fun decodeManifest(query: ManifestQuery): ParseResult<ApkManifest> =
-        parse { issues ->
-            val bytes = zip.readBytes(requireEntry("AndroidManifest.xml"), minOf(options.maxManifestBytes, options.maxBufferBytes))
-            ManifestReader(query, issues).read(bytes)
+    internal suspend fun readManifest(query: ManifestQuery, entry: ApkEntry?): ParseResult<ApkManifest> {
+        checkOpen()
+        return manifests.read(query) {
+            parse { issues ->
+                val manifest = entry ?: requireEntry("AndroidManifest.xml")
+                val bytes = zip.readBytes(manifest, minOf(options.maxManifestBytes, options.maxBufferBytes))
+                ManifestReader(query, issues).read(bytes)
+            }
         }
+    }
 
     /** Finish all queries before closing. */
     override fun close() {

@@ -26,11 +26,14 @@ class ApkEntry internal constructor(
     internal fun matches(bytes: ByteArray) = originalName.contentEquals(bytes)
 }
 
-internal suspend fun ApkArchive.matchingEntries(test: (ApkEntry) -> Boolean): List<ApkEntry> {
+internal suspend fun ApkArchive.matchingEntries(
+    candidates: List<ApkEntry>? = null,
+    test: (ApkEntry) -> Boolean,
+): List<ApkEntry> {
     checkOpen()
-    if (options.selective) return zip.select(test)
+    if (candidates == null && options.selective) return zip.select(test)
     val context = currentCoroutineContext()
-    return zip.index().entries.filter { entry ->
+    return (candidates ?: zip.index().entries).filter { entry ->
         context.ensureActive()
         test(entry)
     }

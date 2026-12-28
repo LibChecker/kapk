@@ -24,9 +24,11 @@ internal fun ApkEntry.libraryPath(): String? {
 }
 
 @Throws(Exception::class)
-suspend fun ApkArchive.nativeLibraries(): ParseResult<List<NativeLibrary>> = parse { issues ->
+suspend fun ApkArchive.nativeLibraries(): ParseResult<List<NativeLibrary>> = nativeLibraries(null)
+
+internal suspend fun ApkArchive.nativeLibraries(candidates: List<ApkEntry>?): ParseResult<List<NativeLibrary>> = parse { issues ->
     val libraries = mutableListOf<NativeLibrary>()
-    for (entry in matchingEntries { it.libraryPath() != null }) {
+    for (entry in matchingEntries(candidates) { it.libraryPath() != null }) {
         val path = requireNotNull(entry.name)
         try {
             val offset = zip.dataOffset(entry)
