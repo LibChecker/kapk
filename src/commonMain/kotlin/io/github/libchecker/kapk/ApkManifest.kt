@@ -1,33 +1,5 @@
 package io.github.libchecker.kapk
 
-data class ManifestQuery(
-    val sdk: Boolean = false,
-    val application: Boolean = false,
-    val permissions: Boolean = false,
-    val features: Boolean = false,
-    val components: Boolean = false,
-    val intentFilters: Boolean = false,
-    val metadata: Boolean = false,
-    val rootAttributes: Boolean = false,
-    val overlay: Boolean = false,
-    val staticLibraries: Boolean = false,
-    val properties: Boolean = false,
-) {
-    init {
-        require(!intentFilters || components) { "Intent filters require component declarations" }
-    }
-
-    companion object {
-        val Identity = ManifestQuery()
-        val Basic = ManifestQuery(sdk = true, application = true, rootAttributes = true, overlay = true)
-        val Full = ManifestQuery(
-            sdk = true, application = true, permissions = true, features = true,
-            components = true, intentFilters = true, metadata = true,
-            rootAttributes = true, overlay = true, staticLibraries = true, properties = true,
-        )
-    }
-}
-
 data class ApkIdentity(
     val packageName: String,
     val versionCode: Long?,

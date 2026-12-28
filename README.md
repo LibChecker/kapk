@@ -111,6 +111,26 @@ contents stable. Custom sources buffer compressed ranges up to
 
 ### Manifest declarations and projections
 
+`ManifestQuery()` and `readManifest()` both select `Basic`. This includes
+identity, SDK, application, root attributes and overlay. Use `Identity`
+for package and split details. `Full` requests all supported declarations.
+
+```kotlin
+val query = ManifestQuery.Basic + ManifestField.PERMISSIONS + ManifestField.INTENT_FILTERS
+val manifest = apk.readManifest(query).getOrThrow()
+val sdkOnly = ManifestQuery.of(ManifestField.SDK)
+```
+
+Intent filters include their components. Request `COMPONENTS` with
+`METADATA` or `PROPERTIES` to include those fields on components as well
+as the application.
+
+Each open archive retains up to two complete results by default.
+Concurrent identical reads share the decode. A cached superset serves
+smaller queries with unrequested fields omitted. Closing the archive
+releases the cache. Set `ApkOptions(maxManifestCacheEntries = 0)` to
+disable it. Failed and partial reads stay out of the cache.
+
 Use `ApkManifest.read(xmlBytes, ManifestQuery.Full)` when another reader
 already owns the archive. The full result keeps application and component
 properties separate, preserves empty intent filters, and lists static

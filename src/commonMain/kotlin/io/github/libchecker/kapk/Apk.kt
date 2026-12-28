@@ -29,9 +29,11 @@ data class ApkOptions(
     val selective: Boolean = false,
     val maxNestedApks: Int = 128,
     val maxArchiveDepth: Int = 2,
+    /** Maximum number of complete manifest projections retained per archive. Zero disables caching. */
+    val maxManifestCacheEntries: Int = 2,
 ) {
     init {
-        require(maxNestedApks >= 0 && maxArchiveDepth >= 0)
+        require(maxNestedApks >= 0 && maxArchiveDepth >= 0 && maxManifestCacheEntries >= 0)
         require(inputBytes >= 0 && outputBytes >= 0 && maxEntries >= 0 && maxNameBytes >= 0)
         require(maxManifestBytes in 0..(16 * 1024 * 1024) && maxBufferBytes >= 0)
     }
@@ -143,8 +145,7 @@ class ApkArchive internal constructor(
     private val depth: Int,
 ) : AutoCloseable {
     private var closed = false
-    private val identityLock = Mutex()
-    private var identity: ParseResult.Complete<ApkManifest>? = null
+    private val manifests = ManifestCache(options.maxManifestCacheEntries)
     val resources = ApkResources(this)
 
     internal fun checkOpen() = check(!closed) { "Archive closed" }
@@ -240,14 +241,7 @@ class ApkArchive internal constructor(
     @Throws(Exception::class)
     suspend fun readManifest(query: ManifestQuery = ManifestQuery.Basic): ParseResult<ApkManifest> {
         checkOpen()
-        if (query != ManifestQuery.Identity) return decodeManifest(query)
-        return identityLock.withLock {
-            currentCoroutineContext().ensureActive()
-            identity ?: decodeManifest(query).also {
-                currentCoroutineContext().ensureActive()
-                if (it is ParseResult.Complete) identity = it
-            }
-        }
+        return manifests.read(query) { decodeManifest(query) }
     }
 
     private suspend fun decodeManifest(query: ManifestQuery): ParseResult<ApkManifest> =
@@ -260,7 +254,7 @@ class ApkArchive internal constructor(
     override fun close() {
         if (closed) return
         closed = true
-        identity = null
+        manifests.clear()
         resources.clear()
         zip.clearIndex()
         session.close()

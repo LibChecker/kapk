@@ -144,40 +144,41 @@ object BinaryXml {
                             val stride = body.readU16Le()
                             val count = body.readU16Le()
                             require(start in 20..body.size && stride >= 20 && count <= (body.size - start) / stride)
-                            val attrs = mutableListOf<XmlAttribute>()
                             body.seek(start)
                             // Structural checks above still apply to unrequested elements.
                             val selected = if (readAttributes(depth, name)) count else 0
-                            repeat(selected) { i ->
-                                if (i % 128 == 0) context.ensureActive()
-                                val field = body.readWindow(stride)
-                                val ns = strings.optional(field.readU32Le())
-                                val key = field.readU32Le()
-                                val attr = XmlName(ns, strings.get(key))
-                                if (include(depth, name, attr)) {
-                                    val report = if (depth == 0) null else invalidValue
-                                    val rawIndex = field.readU32Le()
-                                    val raw = try {
-                                        strings.optional(rawIndex)
-                                    } catch (e: Exception) {
-                                        if (report == null || !e.isXmlValueError()) throw e
-                                        report(attr, line)
-                                        null
+                            val attrs = if (selected == 0) emptyList() else buildList<XmlAttribute>(selected) {
+                                repeat(selected) { i ->
+                                    if (i % 128 == 0) context.ensureActive()
+                                    val field = body.readWindow(stride)
+                                    val ns = strings.optional(field.readU32Le())
+                                    val key = field.readU32Le()
+                                    val attr = XmlName(ns, strings.get(key))
+                                    if (include(depth, name, attr)) {
+                                        val report = if (depth == 0) null else invalidValue
+                                        val rawIndex = field.readU32Le()
+                                        val raw = try {
+                                            strings.optional(rawIndex)
+                                        } catch (e: Exception) {
+                                            if (report == null || !e.isXmlValueError()) throw e
+                                            report(attr, line)
+                                            null
+                                        }
+                                        val bits = field.valueBits()
+                                        val value = try {
+                                            bits.withText(strings)
+                                        } catch (e: Exception) {
+                                            if (report == null || !e.isXmlValueError()) throw e
+                                            report(attr, line)
+                                            // Keep the key and raw index even when the referenced string is missing.
+                                            bits
+                                        }
+                                        val id = resourceMap?.takeIf { key < it.size / 4 }?.run {
+                                            seek(key.toInt() * 4)
+                                            readU32Le().toInt()
+                                        }
+                                        add(XmlAttribute(attr, id, raw, value))
                                     }
-                                    val bits = field.valueBits()
-                                    val value = try {
-                                        bits.withText(strings)
-                                    } catch (e: Exception) {
-                                        if (report == null || !e.isXmlValueError()) throw e
-                                        report(attr, line)
-                                        // Keep the key and raw index even when the referenced string is missing.
-                                        bits
-                                    }
-                                    val id = resourceMap?.takeIf { key < it.size / 4 }?.run {
-                                        seek(key.toInt() * 4)
-                                        readU32Le().toInt()
-                                    }
-                                    attrs.add(XmlAttribute(attr, id, raw, value))
                                 }
                             }
                             stack.add(name)

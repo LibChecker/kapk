@@ -34,6 +34,9 @@ private fun String.qualify(pkg: String) = when {
     else -> this
 }
 
+// Freeze parser-owned lists before a complete result can enter the archive cache.
+private fun <T> List<T>.snapshot(): List<T> = if (isEmpty()) emptyList() else buildList(size) { addAll(this@snapshot) }
+
 internal class ManifestReader(
     private val query: ManifestQuery,
     private val issues: MutableList<ParseIssue>,
@@ -101,10 +104,11 @@ internal class ManifestReader(
             }
         }
         return ApkManifest(
-            identity.copy(usesSplits = buildList { addAll(splits) }), query, sdk, application, permissions.takeIf { query.permissions },
-            features.takeIf { query.features }, components.takeIf { query.components },
-            appMetadata.takeIf { query.metadata }, rootAttributes, overlay,
-            libraries.takeIf { query.staticLibraries }, appProperties.takeIf { query.properties },
+            identity.copy(usesSplits = splits.snapshot()), query, sdk, application,
+            permissions.takeIf { query.permissions }?.snapshot(),
+            features.takeIf { query.features }?.snapshot(), components.takeIf { query.components }?.snapshot(),
+            appMetadata.takeIf { query.metadata }?.snapshot(), rootAttributes, overlay,
+            libraries.takeIf { query.staticLibraries }?.snapshot(), appProperties.takeIf { query.properties }?.snapshot(),
         )
     }
 
@@ -199,7 +203,9 @@ internal class ManifestReader(
         val major = code("versionCodeMajor")
         val version = if (low == null && major == null) null
         else ((major ?: 0).toLong() shl 32) or ((low ?: 0).toLong() and 0xffffffffL)
-        fun types(name: String) = tag.attr(name)?.text.orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        fun types(name: String) = buildSet {
+            tag.attr(name)?.text?.split(',')?.forEach { part -> part.trim().takeIf { it.isNotBlank() }?.let(::add) }
+        }
         return ApkIdentity(
             pkg, version, tag.attr("versionName"), text("split"), text("configForSplit"),
             tag.attr("isFeatureSplit")?.asBoolean(), splits, major, types("splitTypes"), types("requiredSplitTypes"),
@@ -229,20 +235,22 @@ internal class ManifestReader(
     private fun end(depth: Int) {
         when (depth) {
             3 -> filter?.let {
-                component!!.filters.add(IntentFilter(it.tag.attr("priority")?.integer, it.actions, it.categories, it.data, it.tag.attributes))
+                component!!.filters.add(IntentFilter(it.tag.attr("priority")?.integer,
+                    it.actions.snapshot(), it.categories.snapshot(), it.data.snapshot(), it.tag.attributes,
+                ))
                 filter = null
             }
             2 -> {
-                library?.let { libraries += StaticLibrary(it.name, it.version, it.digest, it.certificates) }
+                library?.let { libraries += StaticLibrary(it.name, it.version, it.digest, it.certificates.snapshot()) }
                 library = null
                 component?.let {
                     val tag = it.tag
                     components += ManifestComponent(
                         it.kind, it.name, it.name.qualify(identity.packageName), tag.attr("exported")?.asBoolean(),
                         tag.attr("enabled")?.asBoolean(), tag.attr("process")?.text, tag.attr("targetActivity")?.text,
-                        tag.attr("authorities")?.text, it.metadata.takeIf { query.metadata },
-                        it.filters.takeIf { query.intentFilters }, tag.attributes,
-                        it.properties.takeIf { query.properties },
+                        tag.attr("authorities")?.text, it.metadata.takeIf { query.metadata }?.snapshot(),
+                        it.filters.takeIf { query.intentFilters }?.snapshot(), tag.attributes,
+                        it.properties.takeIf { query.properties }?.snapshot(),
                     )
                     component = null
                 }
