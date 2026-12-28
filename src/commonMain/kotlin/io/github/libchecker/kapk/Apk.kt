@@ -52,12 +52,33 @@ object Apk {
     suspend fun borrow(input: RandomAccessSource, options: ApkOptions = defaultOptions): ApkArchive =
         openOwned(BorrowedSource(input, options.maxBufferBytes), options)
 
-    suspend fun inspect(bytes: ByteArray, options: ApkOptions = defaultOptions): ParseResult<ApkManifest> =
-        try {
-            open(bytes, options.copy(selective = true)).use { it.readManifest() }
-        } catch (e: ApkException) {
-            ParseResult.Failure(e.issue)
-        }
+    suspend fun tryOpen(bytes: ByteArray, options: ApkOptions = defaultOptions): ParseResult<ApkArchive> =
+        parse { open(bytes, options) }
+
+    suspend fun tryBorrow(input: RandomAccessSource, options: ApkOptions = defaultOptions): ParseResult<ApkArchive> =
+        parse { borrow(input, options) }
+
+    suspend fun inspect(bytes: ByteArray, options: ApkOptions = defaultOptions) = manifest(bytes, options = options)
+
+    suspend fun manifest(
+        bytes: ByteArray,
+        query: ManifestQuery = ManifestQuery.Basic,
+        options: ApkOptions = defaultOptions,
+    ) = tryOpen(bytes, options.copy(selective = true)).readOnce(query)
+
+    suspend fun identity(bytes: ByteArray, options: ApkOptions = defaultOptions) =
+        manifest(bytes, ManifestQuery.Identity, options).map { it.identity }
+
+    suspend fun inspect(input: RandomAccessSource, options: ApkOptions = defaultOptions) = manifest(input, options = options)
+
+    suspend fun manifest(
+        input: RandomAccessSource,
+        query: ManifestQuery = ManifestQuery.Basic,
+        options: ApkOptions = defaultOptions,
+    ) = tryBorrow(input, options.copy(selective = true)).readOnce(query)
+
+    suspend fun identity(input: RandomAccessSource, options: ApkOptions = defaultOptions) =
+        manifest(input, ManifestQuery.Identity, options).map { it.identity }
 
     internal suspend fun openOwned(
         source: ArchiveSource,
@@ -200,3 +221,6 @@ class ApkArchive internal constructor(
         source.close()
     }
 }
+
+internal suspend fun ParseResult<ApkArchive>.readOnce(query: ManifestQuery): ParseResult<ApkManifest> =
+    flatMap { archive -> archive.use { it.readManifest(query) } }

@@ -11,13 +11,30 @@ data class ParseIssue(val kind: IssueKind, val message: String)
 class ApkException(val issue: ParseIssue, cause: Throwable? = null) : Exception(issue.message, cause)
 
 sealed interface ParseResult<out T> {
-    data class Complete<T>(val value: T) : ParseResult<T>
-    data class Partial<T>(val value: T, val issues: List<ParseIssue>) : ParseResult<T> {
+    val isComplete: Boolean get() = this is Complete
+    val isPartial: Boolean get() = this is Partial
+    val issues: List<ParseIssue>
+
+    data class Complete<T>(val value: T) : ParseResult<T> {
+        override val issues: List<ParseIssue> get() = emptyList()
+    }
+    data class Partial<T>(val value: T, override val issues: List<ParseIssue>) : ParseResult<T> {
         init {
             require(issues.isNotEmpty())
         }
     }
-    data class Failure(val issue: ParseIssue) : ParseResult<Nothing>
+    data class Failure(val issue: ParseIssue, val priorIssues: List<ParseIssue> = emptyList()) : ParseResult<Nothing> {
+        override val issues get() = priorIssues + issue
+    }
+
+    fun getOrNull(): T? = (this as? Complete)?.value
+
+    /** Explicitly accept partial evidence. Check completeness before inferring absence. */
+    fun valueOrNull(): T? = when (this) {
+        is Complete -> value
+        is Partial -> value
+        is Failure -> null
+    }
 
     /** Only complete queries can be used where absence is conclusive. */
     @Throws(Exception::class)
@@ -48,4 +65,35 @@ internal inline fun <T> parse(block: (MutableList<ParseIssue>) -> T): ParseResul
     if (issues.isEmpty()) ParseResult.Complete(value) else ParseResult.Partial(value, issues)
 } catch (e: Exception) {
     ParseResult.Failure(e.asIssue())
+}
+
+inline fun <T> ParseResult<T>.getOrElse(fallback: (List<ParseIssue>) -> T): T =
+    if (this is ParseResult.Complete) value else fallback(issues)
+
+inline fun <T, R> ParseResult<T>.map(transform: (T) -> R): ParseResult<R> = when (this) {
+    is ParseResult.Complete -> ParseResult.Complete(transform(value))
+    is ParseResult.Partial -> ParseResult.Partial(transform(value), issues)
+    is ParseResult.Failure -> this
+}
+
+inline fun <T, R> ParseResult<T>.flatMap(transform: (T) -> ParseResult<R>): ParseResult<R> = when (this) {
+    is ParseResult.Complete -> transform(value)
+    is ParseResult.Failure -> this
+    is ParseResult.Partial -> when (val next = transform(value)) {
+        is ParseResult.Complete -> ParseResult.Partial(next.value, issues)
+        is ParseResult.Partial -> ParseResult.Partial(next.value, issues + next.issues)
+        is ParseResult.Failure -> ParseResult.Failure(next.issue, issues + next.priorIssues)
+    }
+}
+
+inline fun <T> ParseResult<T>.onComplete(action: (T) -> Unit): ParseResult<T> = apply {
+    if (this is ParseResult.Complete) action(value)
+}
+
+inline fun <T> ParseResult<T>.onPartial(action: (T, List<ParseIssue>) -> Unit): ParseResult<T> = apply {
+    if (this is ParseResult.Partial) action(value, issues)
+}
+
+inline fun <T> ParseResult<T>.onFailure(action: (ParseIssue) -> Unit): ParseResult<T> = apply {
+    if (this is ParseResult.Failure) action(issue)
 }

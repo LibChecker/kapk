@@ -85,3 +85,11 @@ suspend fun ApkArchive.openDex(
     val entry = entry(path)
     dexInput(entry).dexView(entry.size, headerOffset, limits, this)
 }
+
+/** Result-returning counterpart to Apk.tryOpen. Dex.open remains source compatible. */
+suspend fun Dex.tryOpen(bytes: ByteArray, headerOffset: Long = 0, limits: DexLimits = DexLimits()) =
+    open(bytes, headerOffset, limits)
+
+@Throws(Exception::class)
+suspend fun Dex.openOrThrow(bytes: ByteArray, headerOffset: Long = 0, limits: DexLimits = DexLimits()) =
+    tryOpen(bytes, headerOffset, limits).getOrThrow()

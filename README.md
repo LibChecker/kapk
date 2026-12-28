@@ -70,6 +70,12 @@ containers and needs Docker with ARM64 and x86-64 support. See
 
 ## Read a manifest
 
+For a single query use `Apk.identity(input)`, `Apk.manifest(input, query)`
+or `Apk.inspect(input)`. The shortcuts close their own archives and borrow
+custom sources. Inputs include byte arrays, local paths, Java files on
+Android and JVM, and browser blobs. Use `Apk.tryOpen` for a result instead
+of an exception, or `Apk.tryBorrow` for custom sources.
+
 Call the suspending API from a coroutine. Use `Apk.open(bytes)` on any
 target, `Apk.open(path)` on local platforms, or `Apk.open(file)` with a
 browser File or Blob. Run blocking file access on a worker thread.
@@ -88,6 +94,11 @@ suspend fun componentNames(bytes: ByteArray): List<String> =
 For repeated queries, keep the archive open. `ManifestQuery.Identity`
 skips component and permission values. A null list means the section
 was omitted. An empty list in a complete result means no declarations.
+
+Use `getOrNull()` or `getOrElse { issues -> ... }` when you need a complete
+result. Use `valueOrNull()` to explicitly accept partial evidence.
+`map` and `flatMap` preserve prior issues. The hooks `onComplete`,
+`onPartial` and `onFailure` return the original result.
 
 Check `ParseResult.Partial` before relying on a negative result. It contains
 the available data and a list of issues. `getOrThrow()` accepts only complete
@@ -219,7 +230,8 @@ on a deflated entry needs space for its uncompressed contents. Set
 
 Open one `DexView` when several queries need the same DEX. The view
 shares decoded strings and prototypes. It borrows the APK or the bytes
-passed to `Dex.open(bytes)`. Use a separate view for each concurrent reader.
+passed to `Dex.tryOpen(bytes)`. The original `Dex.open` also returns a result.
+Use `Dex.openOrThrow` for the throwing form. Use a separate view for each concurrent reader.
 
 ```kotlin
 apk.openDex("classes.dex").getOrThrow().use { dex ->
