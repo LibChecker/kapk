@@ -5,6 +5,8 @@ plugins {
 
 val dependencyVersion = providers.gradleProperty("kapkVersion").orNull?.let { ":$it" }.orEmpty()
 
+val benchmark = providers.gradleProperty("benchmark").isPresent
+
 android {
     namespace = "dev.kapk.probe"
     compileSdk = 36
@@ -19,6 +21,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    if (benchmark) {
+        sourceSets.getByName("main").kotlin.directories.add("../../benchmarks/libdeflate")
+    }
     flavorDimensions += "backend"
     productFlavors {
         create("plain") { dimension = "backend"; applicationIdSuffix = ".plain" }
@@ -27,6 +32,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            if (benchmark) proguardFile("benchmark.pro")
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }

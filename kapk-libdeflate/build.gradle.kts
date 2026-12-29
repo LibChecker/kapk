@@ -131,7 +131,15 @@ tasks.named<Jar>("jvmJar") {
 }
 
 if (providers.gradleProperty("kapk.decoderBenchmark").isPresent) {
-    tasks.named<Test>("jvmTest") {
+    val regularTests = tasks.named<Test>("jvmTest") {
+        exclude("**/DecoderBenchmark.class")
+    }
+    tasks.register<Test>("decoderBenchmark") {
+        group = "verification"
+        description = "Compare system and optional full reads using the local market APKs."
+        testClassesDirs = regularTests.get().testClassesDirs
+        classpath = regularTests.get().classpath
+        include("**/DecoderBenchmark.class")
         maxHeapSize = "1g"
         testLogging.showStandardStreams = true
         systemProperty("kapk.marketInputs", rootProject.layout.buildDirectory.dir("market-benchmark/inputs").get().asFile)
