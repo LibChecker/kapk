@@ -31,6 +31,16 @@ publishing {
     }
 }
 
+// Publish the module that points to all platform artifacts last.
+val githubUploads = tasks.withType<PublishToMavenRepository>().matching {
+    it.name.endsWith("ToGithubPackagesRepository")
+}
+githubUploads.configureEach {
+    if (name == "publishKotlinMultiplatformPublicationToGithubPackagesRepository") {
+        mustRunAfter(githubUploads.matching { it != this })
+    }
+}
+
 val marketBenchmark = providers.gradleProperty("kapk.marketBenchmark").orNull
 
 kotlin {

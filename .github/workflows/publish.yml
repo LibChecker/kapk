@@ -99,7 +99,8 @@ jobs:
         env:
           ORG_GRADLE_PROJECT_githubPackagesUsername: ${{ github.actor }}
           ORG_GRADLE_PROJECT_githubPackagesPassword: ${{ github.token }}
-        run: ./gradlew --no-configuration-cache publishAllPublicationsToGithubPackagesRepository
+        # Configuration cache allows parallel tasks within this single Gradle project.
+        run: ./gradlew --configuration-cache --max-workers=3 publishAllPublicationsToGithubPackagesRepository
       - name: Resolve the published modules from GitHub Packages
         env:
           ORG_GRADLE_PROJECT_githubPackagesUsername: ${{ github.actor }}
