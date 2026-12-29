@@ -27,8 +27,53 @@ def android(dest):
                         '-Wl,-z,relro,-z,now,--no-undefined', '-s', '-o', lib], check=True)
 
 
+def zig():
+    if 'KAPK_ZIG' in os.environ:
+        return os.environ['KAPK_ZIG']
+    try:
+        import ziglang
+    except ImportError:
+        return 'zig'
+    return Path(ziglang.__file__).parent / ('zig.exe' if os.name == 'nt' else 'zig')
+
+
+def jvm(dest, java_home):
+    include = Path(java_home) / 'include'
+    # All desktop targets are 64-bit. JDK jni_md.h on macOS/Linux uses the
+    # same JNI scalar widths and C calling convention. Windows needs dllexport.
+    host = platform.system()
+    md = {'Darwin': 'darwin', 'Linux': 'linux', 'Windows': 'win32'}[host]
+    flags = [*jni, '-I' + str(include), '-I' + str(include / md)]
+    for target, triple, name in [
+        ('linux-amd64', 'x86_64-linux-gnu.2.19', 'libkapk_deflate.so'),
+        ('linux-aarch64', 'aarch64-linux-gnu.2.25', 'libkapk_deflate.so'),
+        ('windows-amd64', 'x86_64-windows-gnu', 'kapk_deflate.dll'),
+        ('macos-amd64', 'x86_64-apple-macos11', 'libkapk_deflate.dylib'),
+        ('macos-aarch64', 'arm64-apple-macos11', 'libkapk_deflate.dylib'),
+    ]:
+        if host != 'Darwin' and target.startswith('macos'):
+            continue
+        if host == 'Windows' and not target.startswith('windows'):
+            continue
+        lib = dest / 'io/github/libchecker/kapk/natives' / target / name
+        lib.parent.mkdir(parents=True, exist_ok=True)
+        if target.startswith('macos'):
+            toolchain = ['xcrun', 'clang', '-target', triple, '-Wl,-x']
+        else:
+            toolchain = [zig(), 'cc', '-target', triple, '-s']
+            if target.startswith('windows') and host != 'Windows':
+                toolchain += ['-DJNIEXPORT=__declspec(dllexport)']
+        subprocess.run([*toolchain, *flags, '-o', lib], check=True)
+        for implib in lib.parent.glob('*.lib'):
+            implib.unlink()
+        print('Built', target, lib.stat().st_size, flush=True)
+
+
 if __name__ == '__main__':
-    mode, dest = sys.argv[1:]
-    if mode != 'android':
+    mode, dest, *args = sys.argv[1:]
+    if mode == 'android':
+        android(Path(dest))
+    elif mode == 'jvm':
+        jvm(Path(dest), args[0])
+    else:
         raise SystemExit('Unexpected target ' + mode)
-    android(Path(dest))

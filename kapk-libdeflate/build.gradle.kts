@@ -30,6 +30,17 @@ val androidBinaries = tasks.register<BuildJni>("androidBinaries") {
     commandLine(python, "native/build.py", "android", libraries.get().asFile)
 }
 
+val jvmBinaries = tasks.register<Exec>("jvmBinaries") {
+    val dest = layout.buildDirectory.dir("generated/jvmJni")
+    val javaHome = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(17)) }
+        .get().metadata.installationPath.asFile
+    inputs.files(prepareDecoder)
+    inputs.dir("native")
+    inputs.property("host", System.getProperty("os.name"))
+    outputs.dir(dest)
+    commandLine(python, "native/build.py", "jvm", dest.get().asFile, javaHome)
+}
+
 extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
     onVariants { variant ->
         checkNotNull(variant.sources.jniLibs).addGeneratedSourceDirectory(androidBinaries, BuildJni::libraries)
@@ -56,6 +67,30 @@ kotlin {
     }
     sourceSets {
         commonMain.dependencies { api(project(":")) }
-        commonTest.dependencies { implementation(kotlin("test")) }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+        }
+        if (providers.gradleProperty("kapk.decoderBenchmark").isPresent) {
+            jvmTest { kotlin.srcDir("../benchmarks/libdeflate-jvm") }
+        }
+        jvmMain {
+            resources.srcDir(jvmBinaries)
+        }
+    }
+}
+
+tasks.named<Jar>("jvmJar") {
+    from("consumer-rules.pro") {
+        into("META-INF/proguard")
+        rename { "kapk-libdeflate.pro" }
+    }
+}
+
+if (providers.gradleProperty("kapk.decoderBenchmark").isPresent) {
+    tasks.named<Test>("jvmTest") {
+        maxHeapSize = "1g"
+        testLogging.showStandardStreams = true
+        systemProperty("kapk.marketInputs", rootProject.layout.buildDirectory.dir("market-benchmark/inputs").get().asFile)
     }
 }
