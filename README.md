@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.1.0](https://img.shields.io/badge/GitHub_Packages-0.1.0-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.0](https://img.shields.io/badge/GitHub_Packages-0.2.0-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 kapk is a read-only APK parser for Kotlin Multiplatform. Read a manifest,
@@ -55,7 +55,7 @@ For a Kotlin Multiplatform module, add kapk to `commonMain`.
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.1.0")
+            implementation("io.github.libchecker:kapk:0.2.0")
         }
     }
 }
@@ -65,7 +65,7 @@ For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.1.0")
+    implementation("io.github.libchecker:kapk:0.2.0")
 }
 ```
 
@@ -77,7 +77,7 @@ needs no GitHub credentials.
 
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
 supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
-kapk checkout to test local sources. Add `-PkapkVersion=0.1.0` to resolve
+kapk checkout to test local sources. Add `-PkapkVersion=0.2.0` to resolve
 the published modules. Both use checked-in fixture bytes.
 
 ## Choose an API
@@ -306,7 +306,7 @@ from your predicate or sink propagate to the caller.
 
 ### Pull bytes from a ZIP entry
 
-These APIs are available in the source checkout after 0.1.0.
+The ZIP streaming and raw LZ4 APIs require kapk 0.2.0 or later.
 
 Use `withEntryReader` for sequential reads of stored or DEFLATE entries.
 The reader belongs to the block. Each read may return fewer bytes than
