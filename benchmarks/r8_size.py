@@ -29,9 +29,9 @@ subprocess.run(["java", "-cp", r8, "com.android.tools.r8.R8", "--version"], chec
 shared = [
     jar("org.jetbrains.kotlin", "kotlin-stdlib", "2.5.0"),
     jar("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm", "1.11.0"),
-    jar("com.squareup.okio", "okio-jvm", "3.18.2"),
-    jar("org.jetbrains.kotlinx", "kotlinx-serialization-core-jvm", "1.11.0"),
-    jar("org.jetbrains.kotlinx", "kotlinx-serialization-json-jvm", "1.11.0"),
+    jar("com.squareup.okio", "okio-jvm", "3.19.0"),
+    jar("org.jetbrains.kotlinx", "kotlinx-serialization-core-jvm", "1.13.0"),
+    jar("org.jetbrains.kotlinx", "kotlinx-serialization-json-jvm", "1.13.0"),
     jar("org.jetbrains", "annotations", "23.0.0"),
 ]
 reader = """
