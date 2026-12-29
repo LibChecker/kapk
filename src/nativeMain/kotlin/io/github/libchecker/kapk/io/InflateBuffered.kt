@@ -84,4 +84,11 @@ private class RawInflater(
     }
 }
 
-internal actual fun BufferedArchiveSource.blockInflater(): BlockInflater? = null
+internal actual fun BufferedArchiveSource.blockInflater(): BlockInflater? {
+    val input = ByteArray(BLOCK)
+    return BlockInflater { offset, count, consume ->
+        withInflater(offset, count, input) { reader ->
+            consume(BlockReader { destination -> reader.read(destination, 0, destination.size) })
+        }
+    }
+}
