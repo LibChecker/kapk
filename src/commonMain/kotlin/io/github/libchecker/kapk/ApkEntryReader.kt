@@ -18,16 +18,29 @@ class ApkEntryReader internal constructor(
     private var closed = false
     private var chunk = byteArrayOf()
     private var position = 0
-    private val chunks = Channel<ByteArray>()
+    private class Chunk(val bytes: ByteArray, val size: Int)
+    private var limit = 0
+    private val chunks = Channel<Chunk>()
     private val advance = Channel<Unit>(1)
 
     // Pause inside the inflater until the next block is requested, including before CRC verification.
     private val producer = scope.launch(start = CoroutineStart.LAZY) {
         try {
-            archive.zip.readTo(entry, prefix = true) { bytes ->
-                if (bytes.isNotEmpty()) {
-                    chunks.send(bytes)
-                    advance.receive()
+            val blocks = if (entry.isDeflated) archive.session.root.blockInflater() else null
+            if (blocks == null) {
+                archive.zip.readTo(entry, prefix = true) { bytes ->
+                    if (bytes.isNotEmpty()) deliver(bytes, bytes.size)
+                }
+            } else {
+                // Match the stream's 8 KiB output budget granularity even for one-byte reads.
+                val buffer = ByteArray(8192)
+                archive.zip.readBlocks(entry, blocks, buffer) { input ->
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n == 0) break
+                        deliver(buffer, n)
+                    }
+                    true
                 }
             }
         } catch (failure: Exception) {
@@ -35,12 +48,18 @@ class ApkEntryReader internal constructor(
         }
     }.also { job -> job.invokeOnCompletion { chunks.close(it) } }
 
+    // The producer may only overwrite a borrowed block after the consumer exhausts it.
+    private suspend fun deliver(bytes: ByteArray, count: Int) {
+        chunks.send(Chunk(bytes, count))
+        advance.receive()
+    }
+
     internal fun checkOpen() {
         check(!closed) { "Entry reader closed" }
         archive.checkOpen()
     }
 
-    internal val available get() = chunk.size - position
+    internal val available get() = limit - position
 
     internal fun copyBuffered(target: ByteArray, offset: Int, count: Int): Int {
         val n = minOf(count, available)
@@ -69,7 +88,9 @@ class ApkEntryReader internal constructor(
                 if (it !is Exception) throw it
                 throw ApkException(it.asIssue(), it)
             }
-            chunk = next.getOrNull() ?: return -1
+            val block = next.getOrNull() ?: return -1
+            chunk = block.bytes
+            limit = block.size
             position = 0
         }
         return copyBuffered(target, offset, count)
@@ -77,6 +98,7 @@ class ApkEntryReader internal constructor(
 
     internal fun close() {
         closed = true
+        limit = 0
         chunk = byteArrayOf()
         position = 0
         producer.cancel()

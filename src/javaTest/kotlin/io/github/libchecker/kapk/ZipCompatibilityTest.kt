@@ -2,6 +2,7 @@ package io.github.libchecker.kapk
 
 import io.github.libchecker.kapk.zip.Member
 import io.github.libchecker.kapk.zip.ZipFixture
+import kotlinx.coroutines.test.runTest
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -9,6 +10,19 @@ import java.util.zip.ZipEntry
 import kotlin.test.*
 
 class ZipCompatibilityTest {
+    @Test fun shortLastBlockAndRepeatedEof() = runTest {
+        val bytes = ByteArray(32771) { (it * 31).toByte() }
+        Apk.open(ZipFixture(member("test", bytes, true)).bytes).use { archive ->
+            val entry = archive.entries().getOrThrow().single()
+            archive.openInputStream(entry).use { stream ->
+                assertEquals(0, stream.read())
+                assertContentEquals(bytes.copyOfRange(1, bytes.size), stream.readBytes())
+                assertEquals(0, stream.available())
+                assertEquals(-1, stream.read())
+            }
+        }
+    }
+
     @Test fun firstMatchAndOrdinalReads() {
         val name = "café.txt"
         val raw = name.toByteArray(Charsets.ISO_8859_1)
