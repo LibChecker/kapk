@@ -6,6 +6,60 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class EntryInputStreamTest {
+    @Test fun deflatedReadsChargeOnceAndVerifyOnlyAtEof() = runTest {
+        val data = ByteArray(8193) { it.toByte() }
+        val fixture = ZipFixture(member("x", data, true))
+        Apk.open(fixture.bytes, ApkOptions(outputBytes = 8192)).use { apk ->
+            val entry = apk.entries().getOrThrow().single()
+            apk.openInputStream(entry).use { input ->
+                assertEquals(0, input.available())
+                assertEquals(0, input.read(byteArrayOf()))
+                assertEquals(8192L, apk.session.budget.outputLeft)
+                assertEquals(0, input.read())
+                assertEquals(8191, input.available())
+                assertEquals(0L, apk.session.budget.outputLeft)
+                assertEquals(8191L, input.skip(8191))
+                repeat(2) {
+                    val error = assertFailsWith<IOException> { input.read() }
+                    assertEquals(IssueKind.BUDGET, assertIs<ApkException>(error.cause).issue.kind)
+                }
+            }
+        }
+        val bad = fixture.bytes.patch(14, 0).patch(fixture.central + 16, 0)
+        Apk.open(bad).use { apk ->
+            val entry = apk.entries().getOrThrow().single()
+            apk.openInputStream(entry).use { assertEquals(0, it.read()) }
+            apk.openInputStream(entry).use { input ->
+                assertEquals(data.size.toLong(), input.skip(data.size.toLong()))
+                val error = assertFailsWith<IOException> { input.read() }
+                assertEquals(IssueKind.INTEGRITY, assertIs<ApkException>(error.cause).issue.kind)
+            }
+        }
+    }
+
+    @Test fun borrowedStreamsStillUseTheCustomSourceLimit() = runTest {
+        val data = ByteArray(127) { it.toByte() }
+        val bytes = ZipFixture(member("x", data, true)).bytes
+        val source = object : RandomAccessSource {
+            override val size = bytes.size.toLong()
+            override suspend fun readAt(offset: Long, count: Int): ByteArray {
+                kotlinx.coroutines.yield()
+                return bytes.copyOfRange(offset.toInt(), offset.toInt() + count)
+            }
+        }
+        Apk.borrow(source, ApkOptions(maxBufferBytes = 1)).use { apk ->
+            apk.openInputStream(apk.entries().getOrThrow().single()).use { stream ->
+                val error = assertFailsWith<IOException> { stream.read() }
+                assertEquals(IssueKind.BUDGET, assertIs<ApkException>(error.cause).issue.kind)
+            }
+        }
+        Apk.borrow(source).use { apk ->
+            apk.openInputStream(apk.entries().getOrThrow().single()).use { stream ->
+                assertContentEquals(data, stream.readBytes())
+            }
+        }
+    }
+
     @Test fun legacyNameAndIndependentCursors() = runTest {
         val name = "café.txt"
         val raw = name.toByteArray(Charsets.ISO_8859_1)

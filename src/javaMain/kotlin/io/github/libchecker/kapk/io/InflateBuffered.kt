@@ -51,32 +51,45 @@ internal actual fun BufferedArchiveSource.blockInflater(): BlockInflater? {
     return BlockInflater { offset, count, consume ->
         checkRange(size, offset, count)
         val context = currentCoroutineContext()
-        val inflater = Inflater(true)
-        var supplied = 0L
+        val cursor = PullInflater(offset, count, input)
         try {
             consume(BlockReader { destination ->
-                var n = 0
-                while (n == 0 && !inflater.finished()) {
+                context.ensureActive()
+                cursor.read(destination) { at, bytes, size ->
                     context.ensureActive()
-                    if (inflater.needsInput() && supplied < count) {
-                        val length = minOf(input.size.toLong(), count - supplied).toInt()
-                        readInto(offset + supplied, input, length)
-                        inflater.setInput(input, 0, length)
-                        supplied += length
-                    }
-                    n = try {
-                        inflater.inflate(destination)
-                    } catch (e: DataFormatException) {
-                        throw IllegalArgumentException("Invalid DEFLATE stream", e)
-                    }
-                    if (n == 0 && !inflater.finished()) {
-                        require(inflater.needsInput() && supplied < count) { "Invalid or truncated DEFLATE stream" }
-                    }
+                    readInto(at, bytes, size)
                 }
-                n
             })
         } finally {
-            inflater.end()
+            cursor.close()
         }
     }
+}
+
+internal class PullInflater(private val offset: Long, private val count: Long, private val input: ByteArray) {
+    private val inflater = Inflater(true)
+    private var supplied = 0L
+
+    inline fun read(destination: ByteArray, fill: (Long, ByteArray, Int) -> Unit): Int {
+        while (!inflater.finished()) {
+            if (inflater.needsInput() && supplied < count) {
+                val length = minOf(input.size.toLong(), count - supplied).toInt()
+                fill(offset + supplied, input, length)
+                inflater.setInput(input, 0, length)
+                supplied += length
+            }
+            val n = try {
+                inflater.inflate(destination)
+            } catch (e: DataFormatException) {
+                throw IllegalArgumentException("Invalid DEFLATE stream", e)
+            }
+            if (n > 0) return n
+            require(inflater.finished() || inflater.needsInput() && supplied < count) {
+                "Invalid or truncated DEFLATE stream"
+            }
+        }
+        return 0
+    }
+
+    fun close() = inflater.end()
 }

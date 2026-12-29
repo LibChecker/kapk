@@ -257,7 +257,7 @@ internal class ZipArchive private constructor(
         verify(entry, count.toLong(), checksum.value)
     }
 
-    private fun verify(entry: ApkEntry, delivered: Long, crc: Long) {
+    internal fun verify(entry: ApkEntry, delivered: Long, crc: Long) {
         if (delivered != entry.size || crc != entry.crc32) {
             throw ApkException(ParseIssue(IssueKind.INTEGRITY, "ZIP size or CRC mismatch"))
         }

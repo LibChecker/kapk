@@ -44,6 +44,15 @@ internal class ReadSession(
     private var closed = false
     val root: BoundedSource = Slice(0, source.size, 0)
 
+    /** Reserve once before a blocking reader starts pulling compressed input. */
+    internal suspend fun reserveStream(offset: Long, count: Long): BufferedArchiveSource = lock.withLock {
+        check(!closed)
+        checkRange(source.size, offset, count)
+        currentCoroutineContext().ensureActive()
+        budget.reserveInput(count)
+        source as BufferedArchiveSource
+    }
+
     private inner class Slice(
         private val base: Long,
         override val size: Long,
