@@ -1,0 +1,43 @@
+name: Check Swift API on Linux ARM64
+
+# After linkReleaseFrameworkIosArm64, send only the generated public declarations:
+# gzip -cn build/bin/iosArm64/releaseFramework/Kapk.framework/Headers/Kapk.h | \
+#   base64 | tr -d '\n' | gh workflow run apple-linux.yml -F header=@-
+on:
+  workflow_dispatch:
+    inputs:
+      header:
+        description: Public Kapk.h compressed with gzip and encoded as base64
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the generated public framework interface
+        run: |
+          set -eo pipefail
+          framework=build/swift-check/Kapk.framework
+          mkdir -p "$framework/Headers" "$framework/Modules"
+          jq -er .inputs.header "$GITHUB_EVENT_PATH" | base64 --decode | gzip -dc > "$framework/Headers/Kapk.h"
+          sha256sum "$framework/Headers/Kapk.h"
+          printf '%s\n' 'framework module "Kapk" { umbrella header "Kapk.h" export * module * { export * } use Foundation }' > "$framework/Modules/module.modulemap"
+      - name: Type-check the Swift consumer with Xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+        with:
+          enable-network: 'false'
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-asset: ''
+          command: |
+            set -e
+            xcodebuild -version
+            xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -target arm64-apple-ios16.0 \
+              -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -F build/swift-check sdk/apple/Smoke.swift
