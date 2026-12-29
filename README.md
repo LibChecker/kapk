@@ -361,6 +361,8 @@ KapkZipFile(file, fallback = Charsets.ISO_8859_1).use { zip ->
 ```
 
 Close streams before the file. Skipping bytes consumes them sequentially.
+For deflated file entries the reader reuses a private 8 KiB output block.
+Only reading through EOF verifies the size and CRC.
 For large imports, pass `options = ApkOptions(inputBytes = ..., outputBytes = ...)`
 with limits for the entire session, including directory and repeated reads.
 The default budgets are 512 MiB of input and 256 MiB of inflated output.
@@ -370,7 +372,8 @@ It does not reproduce timestamps, comments or extra fields.
 ### Read raw LZ4 blocks
 
 For independent blocks inside assets, use `Lz4Block.decodeInto(packed, target)`
-with an exactly sized output array. On JVM and Android, a stream can copy
+with an exactly sized output array. The decoder uses that array as its
+match history. On JVM and Android, a stream can copy
 only the requested decoded range while validating the whole block.
 
 ```kotlin
@@ -487,7 +490,7 @@ entries paged. A random-access query on a deflated entry needs room
 for the entire uncompressed entry within the same limit.
 
 An archive DEX traversal reuses its output buffer after each borrowed
-view closes. Android and JVM file and byte-array inputs can inflate
+view closes. Android, JVM and Native file and byte-array inputs can inflate
 directly into that buffer and use the platform CRC32 implementation.
 Independent `openDex` views keep their own storage. The cumulative
 `outputBytes` limit still counts every decompressed byte.
@@ -742,6 +745,47 @@ We measured the same four APKs on a Pixel 9a running Android 17 and
 an M2 Pro Mac running OpenJDK 17. Timings show **P50 / P95** unless marked otherwise.
 The file cache was warm. Fresh reads include opening and closing the
 archive.
+
+### Platform changes on the primary DEX
+
+These paired measurements isolate one operation on `classes.dex` per APK.
+Each cell shows **before → after P50 in milliseconds**. The first three
+rows use macOS arm64 Release. The last three use the Pixel 9a. The
+measurements exclude archive opening and entry lookup. Each change
+has its own baseline, so the savings cannot be added together.
+
+| Operation | WeChat | QQ | Douyin | Bilibili |
+| --- | ---: | ---: | ---: | ---: |
+| Stream with zlib CRC32 | 40.11 → 18.88 | 49.89 → 26.79 | 34.09 → 15.63 | 47.63 → 23.09 |
+| Inflate directly into the result | 19.12 → 13.92 | 25.74 → 18.20 | 16.83 → 11.16 | 24.48 → 18.25 |
+| Visit all class descriptors | 23.33 → 19.45 | 26.57 → 19.95 | 19.48 → 14.59 | 27.07 → 22.64 |
+| Read an InputStream through EOF | 56.91 → 35.83 | 60.75 → 54.47 | 37.55 → 30.09 | 71.67 → 49.61 |
+| Decode a raw LZ4 block | 48.80 → 33.85 | 59.23 → 42.60 | 41.39 → 33.72 | 58.79 → 38.30 |
+| Extract 4 KiB from the middle | 49.00 → 36.51 | 58.48 → 46.31 | 43.01 → 35.12 | 57.08 → 41.35 |
+
+Reusing the pull reader's output block reduced median cumulative allocation
+by 91.0–91.4% on Android and 84.9–85.3% on the JVM. JVM median time fell
+by 0.6–5.3% in the first run. Douyin JVM P95 rose in all three
+[runs](benchmarks/market/README.md#platform-measurements).
+The LZ4 inputs were made by compressing the original DEX
+bytes with liblz4. The APK entries themselves use DEFLATE.
+
+We also tried the JVM two-buffer DEX reader on Android. Across all
+154 root DEX files, each APK took longer at the median. We kept the
+serial Android implementation.
+
+| Pixel 9a · DEX table query | Serial P50 / P95 (s) | Trial P50 / P95 (s) |
+| --- | ---: | ---: |
+| WeChat | 0.69 / 0.73 | 0.70 / 0.90 |
+| QQ | 1.43 / 1.85 | 1.60 / 2.03 |
+| Douyin | 1.60 / 3.12 | 1.97 / 2.19 |
+| Bilibili | 1.03 / 2.17 | 1.33 / 1.60 |
+
+See [measurement methods](benchmarks/market/README.md#platform-measurements),
+[operation timings and allocations](benchmarks/market/platform.csv)
+and [Android read-ahead results](benchmarks/market/android-read-ahead.csv).
+The broader benchmarks below were recorded separately at `831bcac`
+or earlier.
 
 ### Fresh reads in milliseconds
 

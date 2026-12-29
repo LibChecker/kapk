@@ -30,6 +30,89 @@ All four manifests and all 154 root DEX entries use DEFLATE. AAPT2
 component counts under `application`. Providers under `queries` are
 visibility requests. They do not count as declared components.
 
+## Platform measurements
+
+[Paired operation results](platform.csv) use the four input hashes above.
+The baseline was `46cdc65`. The version and documentation update
+`95e0158` did not change the parser. Each row compares the listed commit
+with its predecessor. We kept changes that saved at least
+10% in median time or 20% in median allocation and reviewed repeated P95
+changes for material regressions. The [Android read-ahead trial](android-read-ahead.csv) used
+a separate process and the full DEX marker query.
+
+| Optimization | Commit | Timed operation |
+| --- | --- | --- |
+| Native CRC32 | `f98412b` | Read the primary DEX through `readEntryTo` and count bytes through CRC verification |
+| Direct inflation | `98c8f0e` | Return the complete primary DEX with `readEntry` |
+| Class enumeration | `f4cab43` | Visit every class of that entry and accumulate descriptor hashes in order |
+| Stream buffer reuse | `e8687ab` | Open a stream, read into a preallocated destination in requests of up to 64 KiB, check EOF and close |
+| LZ4 block copying | `20a3508` | Decode a complete block or copy 4,096 bytes starting at half the uncompressed size |
+
+Each benchmark above opened a fresh archive and looked up `classes.dex` before timing.
+The uncompressed sizes for WeChat, QQ, Douyin and Bilibili were 9,002,240,
+10,678,008, 8,009,856 and 10,180,656 bytes. The LZ4 benchmarks used one independent
+`LZ4_compress_default` block per DEX. Both range readers validated the
+whole compressed block. Pixel outputs were checked against the corresponding
+`java.util.zip.ZipFile` bytes outside the timer.
+
+* On the M2 Pro, the macOS arm64 Release executables ran in baseline,
+  candidate, candidate, baseline order. Each process made two warmups and
+  11 timed calls per APK. Maximum process RSS across each pair of runs
+  was 28.4 → 31.6 MiB for streaming reads, 70.9 → 59.3 MiB for direct
+  inflation and 33.3 → 32.4 MiB for class enumeration. RSS includes runtime and untimed work.
+* The Pixel 9a ran debug test APKs via `app_process` in the same order
+  with five warmups and 21 samples per run. Allocation and CPU columns
+  use ART's process allocation counter and process CPU time. A zero
+  allocation delta can be below counter resolution.
+* The JVM test alternated the previous and current implementations in
+  one process with seven warmups and 21 samples each. Allocation counts
+  cover the test thread. P95 uses nearest rank. The CSV leaves unmeasured
+  counters blank. These warm-cache runs do not measure cold storage.
+* The four inputs also ran on Android, JVM, macOS arm64, Linux arm64
+  and x64, iOS arm64 Simulator, and JS and Wasm in Chrome Headless 159.
+  We compared package names, entry, DEX and native library counts,
+  sorted locale hashes, primary DEX content hashes, class counts and
+  ordered descriptor hashes. Each runtime checked the entire primary DEX
+  against its pull reader and raw LZ4 output. The other DEX bodies were
+  outside this cross-platform check.
+
+[Two more JVM runs](pull-repeat.csv) reversed the starting variant
+for 41 samples, then used the original order for 61. The allocation
+reduction held. Douyin P95 rose from 35.48 to 37.09 ms in the first
+run, 55.64 to 61.04 ms in the second and 35.17 to 36.09 ms in the
+third. Across the three runs its median improved by 2.9–4.1%.
+Bilibili median time rose by 4.9% in the third run. We kept buffer reuse
+for its allocation savings. Tail latency can increase on the JVM.
+
+Running `python3 benchmarks/r8_size.py --dex --scan --overview` with
+R8 9.5.29 at API 26 gave the same DEX and compressed sizes as the baseline.
+These consumers cover the existing APK queries. They do not call the
+new stream or raw LZ4 APIs.
+
+### Android read-ahead experiment
+
+The candidate exposed the existing JVM two-buffer implementation to
+Android without changing the serial default. Each invocation opened
+a fresh file, used a 512 MiB output budget and ran the full marker query
+on all root DEX files. We alternated order within each pair for three
+warmups and 21 measurements per variant. Each result had to equal its
+serial reference, including entry order. The same query with a 1 KiB
+parallel buffer limit also returned the serial result.
+
+All four median times increased. Process CPU time rose by 81–117% and
+median allocation rose by 38–64%. P95 did improve for Bilibili and Douyin,
+but neither met the time or allocation threshold. These results apply
+to sustained runs on this Pixel. CPU placement and temperature were not
+controlled. Android retains serial scanning. Desktop JVM read-ahead is
+unchanged.
+
+In a separate run, two coroutines scanned QQ and Bilibili concurrently.
+Allowing each scan to use two workers increased median elapsed time
+from 2.02 to 2.15 seconds and process CPU time from 3.05 to 5.83 seconds.
+This pair had three warmups and five samples per variant, so P95 is
+the slowest sample. The 1 KiB fallback and concurrent pair were checked
+against the same reference values.
+
 ## Method
 
 The Pixel 9a ran Android 17 (API 37) with a 256 MiB ART heap.
