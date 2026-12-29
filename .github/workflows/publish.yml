@@ -9,6 +9,10 @@ on:
         description: Existing release tag to publish
         required: true
         type: string
+      runner:
+        description: Build host
+        type: choice
+        options: [ubuntu-latest, macos-15]
 
 permissions:
   contents: read
@@ -19,7 +23,7 @@ concurrency: publish-${{ inputs.tag || github.ref_name }}
 jobs:
   publish:
     if: github.repository == 'LibChecker/kapk' && !github.event.deleted
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,6 +47,16 @@ jobs:
         run: |
           repo="$RUNNER_TEMP/maven"
           ./gradlew -Dmaven.repo.local="$repo" jvmTest publishToMavenLocal
+          for module in kapk kapk-{android,jvm,iosarm64,iossimulatorarm64,macosarm64,linuxarm64,linuxx64,js,wasm-js}; do
+            base="$repo/io/github/libchecker/$module/$KAPK_VERSION/$module-$KAPK_VERSION"
+            test -s "$base.pom"
+            test -s "$base.module"
+            case "$module" in
+              kapk|kapk-jvm) test -s "$base.jar" ;;
+              kapk-android) test -s "$base.aar" ;;
+              *) test -s "$base.klib" ;;
+            esac
+          done
           ./gradlew -p samples/consumer -Dmaven.repo.local="$repo" -PkapkLocalCheck \
             -PkapkVersion="$KAPK_VERSION" jvmTest compileAndroidMain compileKotlinMacosArm64 \
             compileKotlinIosArm64 compileKotlinIosSimulatorArm64 compileKotlinLinuxArm64 \
