@@ -1,0 +1,11 @@
+stage,runtime,sha256_prefix,case,variant,warmups_per_run,samples,p50_us,p95_us,median_allocated_bytes,median_process_cpu_ms
+P6,android,555d184cef8a,scanDex,serial,3,21,1430050,1848271,30134272,1427
+P6,android,555d184cef8a,scanDex,parallel,3,21,1595307,2029580,45441024,2910
+P6,android,3f2950c7efbb,scanDex,serial,3,21,1027202,2170771,25206784,1086
+P6,android,3f2950c7efbb,scanDex,parallel,3,21,1328746,1596551,39124992,2250
+P6,android,60d653e1ab01,scanDex,serial,3,21,692386,730622,22028288,685
+P6,android,60d653e1ab01,scanDex,parallel,3,21,703801,902551,36118528,1238
+P6,android,c7e386a42704,scanDex,serial,3,21,1602069,3117886,32350208,1632
+P6,android,c7e386a42704,scanDex,parallel,3,21,1970323,2185044,44576768,3545
+P6,android,555d184cef8a+3f2950c7efbb,scanDexPair,serial,3,5,2018179,3021493,55312384,3047
+P6,android,555d184cef8a+3f2950c7efbb,scanDexPair,parallel,3,5,2145104,2444379,84721664,5826
