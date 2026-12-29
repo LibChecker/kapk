@@ -1,39 +1,86 @@
 # kapk
 
+[![GitHub Packages 0.1.0](https://img.shields.io/badge/GitHub_Packages-0.1.0-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
+
 kapk is a read-only APK parser for Kotlin Multiplatform. Read a manifest,
 resolve a resource, inspect a native library, or list DEX declarations
 without installing the APK. A single open archive can serve all of these
 queries with one ZIP32 or ZIP64 index.
 
 The parser runs independently of Android framework services.
-No artifact has been published.
 
 [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Kotlin examples](samples/consumer/src/commonMain/kotlin/Example.kt)
 
-## Use a local checkout
+## Install from GitHub Packages
 
-In your project's `settings.gradle.kts`, include the kapk checkout.
+Add the Maven repository to `settings.gradle.kts`. Gradle uses the root
+coordinate to select the Android, JVM, Apple, Linux, JS or Wasm module.
 
 ```kotlin
-includeBuild("../kapk")
+dependencyResolutionManagement {
+    repositories {
+        exclusiveContent {
+            forRepository {
+                maven("https://maven.pkg.github.com/libchecker/kapk") {
+                    name = "githubPackages"
+                    credentials(PasswordCredentials::class)
+                }
+            }
+            filter { includeModuleByRegex("io[.]github[.]libchecker", "kapk(-.*)?") }
+        }
+        google()
+        mavenCentral()
+    }
+}
 ```
 
-Add the dependency to your Kotlin Multiplatform module.
+[GitHub requires authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-gradle-registry#authenticating-to-github-packages)
+even for public Maven packages. Set `githubPackagesUsername` to your GitHub
+login and `githubPackagesPassword` to a personal access token (classic) with
+`read:packages` in `~/.gradle/gradle.properties`. Keep the token out of Git.
+
+In GitHub Actions, grant the job `packages: read` and allow the workflow
+repository to read the package. Pass these variables to the Gradle step.
+
+```yaml
+env:
+  ORG_GRADLE_PROJECT_githubPackagesUsername: ${{ github.actor }}
+  ORG_GRADLE_PROJECT_githubPackagesPassword: ${{ github.token }}
+```
+
+For a Kotlin Multiplatform module, add kapk to `commonMain`.
 
 ```kotlin
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk")
+            implementation("io.github.libchecker:kapk:0.1.0")
         }
     }
 }
 ```
 
+For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
+
+```kotlin
+dependencies {
+    implementation("io.github.libchecker:kapk:0.1.0")
+}
+```
+
+### Use a local checkout
+
+For source development, use `includeBuild("../kapk")` in `settings.gradle.kts`
+and `implementation("io.github.libchecker:kapk")` in the module. This setup
+needs no GitHub credentials.
+
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
-uses this setup in a separate Gradle build. From the kapk checkout, run
-`./gradlew -p samples/consumer jvmTest`. The tests use the checked-in
-fixture bytes and need no APK downloads.
+supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
+kapk checkout to test local sources. Add `-PkapkVersion=0.1.0` to resolve
+the published modules. Both use checked-in fixture bytes.
+
+## Choose an API
 
 | Task | Kotlin entry point |
 | --- | --- |
