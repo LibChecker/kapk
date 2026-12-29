@@ -76,5 +76,10 @@ int main(void) {
     assert(kapk_inflate_v1(empty, sizeof(empty), out, 10, cancel, &p) == ~0);
     assert(p.calls == 2);
     assert(kapk_inflate_v1(empty, sizeof(empty), out, 10, cancel, &p) == 0);
+    /* Fixed tree, one literal followed by reserved length code 286. */
+    signed char reserved[512] = {0x73, 0x1c, 3, 0};
+    signed char large[65536];
+    assert(kapk_inflate_v1(reserved, 4, large, sizeof(large), cancel, &p) == ~1);
+    assert(kapk_inflate_v1(reserved, sizeof(reserved), large, sizeof(large), cancel, &p) == ~1);
     puts("75 zlib round trips with truncation, size, guards and cancellation checks passed");
 }

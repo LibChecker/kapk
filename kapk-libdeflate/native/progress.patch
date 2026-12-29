@@ -7,23 +7,59 @@
 +#  define FASTLOOP_SAFETY_CHECK(expr)	do { \
 +    if (unlikely(!(expr))) { ctx->out_next = out_next; return FASTLOOP_BAD_DATA; } \
 +} while (0)
-@@ -923,0 +926 @@
+@@ -867 +869,3 @@
+-	ENTRY(258, 0) , ENTRY(258, 0) , ENTRY(258, 0) ,
++	ENTRY(258, 0) , /* 286 and 287 are reserved in fixed trees. */
++	HUFFDEC_EXCEPTIONAL | HUFFDEC_END_OF_BLOCK | 0x10000,
++	HUFFDEC_EXCEPTIONAL | HUFFDEC_END_OF_BLOCK | 0x10000,
+@@ -908 +912 @@
+-	ENTRY(16385 , 13) , ENTRY(24577 , 13) , ENTRY(24577 , 13) , ENTRY(24577 , 13) ,
++	ENTRY(16385 , 13) , ENTRY(24577 , 13) , HUFFDEC_EXCEPTIONAL, HUFFDEC_EXCEPTIONAL,
+@@ -923,0 +928 @@
 +	struct kapk_progress progress;
-@@ -1039,0 +1043 @@
+@@ -1039,0 +1045 @@
 +#ifndef KAPK_EMBEDDED
-@@ -1143,0 +1148 @@
+@@ -1143,0 +1150 @@
 +#endif /* !KAPK_EMBEDDED */
 --- a/lib/decompress_template.h
 +++ b/lib/decompress_template.h
-@@ -1437,0 +1438,4 @@
+@@ -415,0 +416 @@
++		if (decode_results == precode_decode_results) return false;
+@@ -435 +436,2 @@
+-			decode_table[i] = entry;
++			decode_table[i] = codespace_used && !(i & 1) ? entry :
++				(HUFFDEC_EXCEPTIONAL | HUFFDEC_END_OF_BLOCK | 0x10000);
+@@ -1082 +1084,2 @@
+-			if (unlikely(entry & HUFFDEC_END_OF_BLOCK))
++			if (unlikely(entry & HUFFDEC_END_OF_BLOCK)) {
++				FASTLOOP_SAFETY_CHECK(!(entry >> 16));
+@@ -1083,0 +1087 @@
++			}
+@@ -1122 +1126,2 @@
+-			if (unlikely(entry & HUFFDEC_END_OF_BLOCK))
++			if (unlikely(entry & HUFFDEC_END_OF_BLOCK)) {
++				FASTLOOP_SAFETY_CHECK(!(entry >> 16));
+@@ -1123,0 +1129 @@
++			}
+@@ -1178 +1184 @@
+-				/* Offset codeword requires a subtable */
++				FASTLOOP_SAFETY_CHECK(entry & HUFFDEC_SUBTABLE_POINTER);
+@@ -1193 +1199 @@
+-				/* Offset codeword requires a subtable */
++				FASTLOOP_SAFETY_CHECK(entry & HUFFDEC_SUBTABLE_POINTER);
+@@ -1437,0 +1444,4 @@
 +	/* Empty blocks can consume CPU without making output progress. */
 +	if (unlikely(++d->progress.blocks >= 128 ||
 +		     kapk_due(&d->progress, in_next, out_next)))
 +		SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
-@@ -1652,0 +1657,2 @@
+@@ -1468,0 +1479 @@
++		SAFETY_CHECK(num_litlen_syms <= 286 && num_offset_syms <= 30);
+@@ -1617,0 +1629 @@
++		SAFETY_CHECK(d->u.l.lens[256] != 0);
+@@ -1652,0 +1665,2 @@
 +		if (unlikely(len >= KAPK_STEP))
 +			SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
-@@ -1727 +1733,7 @@
+@@ -1727 +1741,7 @@
 -	if (in_next < in_fastloop_end && out_next < out_fastloop_end) {
 +	/* Shorten only the fast loop's existing stop pointers. No per-symbol
 +	 * branch in its hot path. Keep the actual end and overrun fences. */
@@ -32,7 +68,7 @@
 +						KAPK_STEP - FASTLOOP_MAX_BYTES_READ);
 +		u8 *slice_out = out_next + MIN(out_fastloop_end - out_next,
 +						KAPK_STEP - FASTLOOP_MAX_BYTES_WRITTEN);
-@@ -1738,6 +1750,2 @@
+@@ -1738,6 +1758,2 @@
 -			u8 * const checked_end =
 -				(out_fastloop_end - (u8 *)out >
 -				 DEFLATE_MAX_MATCH_OFFSET) ?
@@ -41,7 +77,7 @@
 -
 +			if (slice_out - (const u8 *)out > DEFLATE_MAX_MATCH_OFFSET)
 +				slice_out = (u8 *)out + DEFLATE_MAX_MATCH_OFFSET;
-@@ -1745,7 +1753,4 @@
+@@ -1745,7 +1761,4 @@
 -					d, &ctx, in_fastloop_end, checked_end,
 -					litlen_tablemask);
 -			SAFETY_CHECK(res != FASTLOOP_BAD_DATA);
@@ -53,20 +89,25 @@
 +		} else {
 +			res = ADD_SUFFIX(decompress_fastloop_unchecked)(
 +					d, &ctx, slice_in, slice_out, litlen_tablemask);
-@@ -1753,5 +1757,0 @@
+@@ -1753,5 +1765,0 @@
 -		res = ADD_SUFFIX(decompress_fastloop_unchecked)(
 -				d, &ctx, in_fastloop_end, out_fastloop_end,
 -				litlen_tablemask);
 -		ASSERT(res != FASTLOOP_BAD_DATA);
 -fastloop_done:
-@@ -1759,0 +1760,3 @@
+@@ -1759,0 +1768,3 @@
 +		SAFETY_CHECK(res != FASTLOOP_BAD_DATA);
 +		if (unlikely(kapk_due(&d->progress, in_next, out_next)))
 +			SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
-@@ -1777,0 +1781,2 @@
+@@ -1777,0 +1789,2 @@
 +		if (unlikely(kapk_due(&d->progress, in_next, out_next)))
 +			SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
-@@ -1892,0 +1898,4 @@
+@@ -1813 +1826 @@
+-			ASSERT(entry & HUFFDEC_END_OF_BLOCK);
++			SAFETY_CHECK(!(entry >> 16));
+@@ -1833,0 +1847 @@
++			SAFETY_CHECK(entry & HUFFDEC_SUBTABLE_POINTER);
+@@ -1892,0 +1907,4 @@
 +
 +bad_data:
 +	*actual_out_nbytes_ret = out_next - (u8 *)out;
