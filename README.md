@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.1](https://img.shields.io/badge/GitHub_Packages-0.2.1-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.2](https://img.shields.io/badge/GitHub_Packages-0.2.2-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 kapk is a read-only APK parser for Kotlin Multiplatform. Read a manifest,
@@ -15,7 +15,7 @@ The parser runs independently of Android framework services.
 ## Install from GitHub Packages
 
 Add the Maven repository to `settings.gradle.kts`. Gradle uses the root
-coordinate to select the Android, JVM, Apple, Linux, JS or Wasm module.
+coordinate to select the Android, JVM, Apple, Linux, Windows, JS or Wasm module.
 
 ```kotlin
 dependencyResolutionManagement {
@@ -55,7 +55,7 @@ For a Kotlin Multiplatform module, add kapk to `commonMain`.
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.1")
+            implementation("io.github.libchecker:kapk:0.2.2")
         }
     }
 }
@@ -65,7 +65,7 @@ For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.1")
+    implementation("io.github.libchecker:kapk:0.2.2")
 }
 ```
 
@@ -77,7 +77,7 @@ needs no GitHub credentials.
 
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
 supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
-kapk checkout to test local sources. Add `-PkapkVersion=0.2.1` to resolve
+kapk checkout to test local sources. Add `-PkapkVersion=0.2.2` to resolve
 the published modules. Both use checked-in fixture bytes.
 
 ## Choose an API
@@ -100,7 +100,7 @@ the published modules. Both use checked-in fixture bytes.
 | macOS on Apple silicon | `macosArm64` | File path, byte array, custom source |
 | iOS devices and Apple silicon simulators | `iosArm64`, `iosSimulatorArm64` | File path, byte array, custom source |
 | Linux | `linuxArm64`, `linuxX64` | File path, byte array, custom source |
-| Windows x64 (source build) | `mingwX64` | File path, byte array, custom source |
+| Windows x64 | `mingwX64` | File path, byte array, custom source |
 | Browser | `js`, `wasmJs` | File, Blob, byte array, custom source |
 
 For plain JavaScript or TypeScript, run `./gradlew packJsSdk` with Node.js
@@ -132,7 +132,6 @@ ANDROID_SERIAL="<serial>" ./gradlew connectedAndroidDeviceTest
 On Apple silicon, the last command cross-compiles the Windows x64 test
 executable. Run `gradlew.bat mingwX64Test` on Windows to execute the suite.
 The [Windows workflow](.github/workflows/windows.yml) checks that tests ran.
-The Windows target is not included in the 0.2.1 packages.
 
 Replace `<serial>` with the device serial. The browser tasks use headless
 Chrome. The Linux script runs cross-compiled tests in isolated Debian
