@@ -10,34 +10,41 @@ plugins {
 
 group = "io.github.libchecker"
 
-publishing {
-    repositories {
-        maven {
-            name = "githubPackages"
-            url = uri("https://maven.pkg.github.com/libchecker/kapk")
-            credentials(PasswordCredentials::class)
-        }
-    }
-    publications.withType<MavenPublication>().configureEach {
-        pom {
-            name.set("kapk")
-            description.set("A read-only APK parser for Kotlin Multiplatform")
-            url.set("https://github.com/LibChecker/kapk")
-            scm {
-                url.set("https://github.com/LibChecker/kapk")
-                connection.set("scm:git:https://github.com/LibChecker/kapk.git")
+allprojects {
+    pluginManager.withPlugin("maven-publish") {
+        val moduleName = project.name
+        extensions.configure<PublishingExtension> {
+            repositories {
+                maven {
+                    name = "githubPackages"
+                    url = uri("https://maven.pkg.github.com/libchecker/kapk")
+                    credentials(PasswordCredentials::class)
+                }
+            }
+            publications.withType<MavenPublication>().configureEach {
+                pom {
+                    name.set(moduleName)
+                    description.set(
+                        if (moduleName == "kapk") "A read-only APK parser for Kotlin Multiplatform"
+                        else "Optional native DEFLATE acceleration for kapk",
+                    )
+                    url.set("https://github.com/LibChecker/kapk")
+                    scm {
+                        url.set("https://github.com/LibChecker/kapk")
+                        connection.set("scm:git:https://github.com/LibChecker/kapk.git")
+                    }
+                }
             }
         }
-    }
-}
-
-// Publish the module that points to all platform artifacts last.
-val githubUploads = tasks.withType<PublishToMavenRepository>().matching {
-    it.name.endsWith("ToGithubPackagesRepository")
-}
-githubUploads.configureEach {
-    if (name == "publishKotlinMultiplatformPublicationToGithubPackagesRepository") {
-        mustRunAfter(githubUploads.matching { it != this })
+        // Publish each module's root only after its platform artifacts are available.
+        val uploads = tasks.withType<PublishToMavenRepository>().matching {
+            it.name.endsWith("ToGithubPackagesRepository")
+        }
+        uploads.configureEach {
+            if (name == "publishKotlinMultiplatformPublicationToGithubPackagesRepository") {
+                mustRunAfter(uploads.matching { it != this })
+            }
+        }
     }
 }
 

@@ -7,6 +7,9 @@ on:
     # GitHub ignores path filters for tag pushes.
     paths:
       - '.github/workflows/publish.yml'
+      - 'kapk-libdeflate/**'
+      - 'sdk/checks/consumer.sh'
+      - 'sdk/checks/maven.py'
       - '**/*.gradle.kts'
       - '**/gradle.properties'
       - 'gradle/wrapper/**'
@@ -16,10 +19,6 @@ on:
         description: Existing release tag to publish
         required: true
         type: string
-      runner:
-        description: Build host
-        type: choice
-        options: [ubuntu-latest, macos-15]
 
 permissions:
   contents: read
@@ -30,8 +29,8 @@ jobs:
   # A tag can restore default-branch caches, but cannot reuse another tag's cache.
   warm:
     if: github.repository == 'LibChecker/kapk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,8 +44,28 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &native
           path: ~/.konan/dependencies
-          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.gradle.kts') }}
-      - run: ./gradlew -Dmaven.repo.local="$RUNNER_TEMP/maven" jvmTest publishToMavenLocal
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle.kts', 'kapk-libdeflate/native/requirements.txt') }}
+      - &python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - &toolchain
+        name: Set up the decoder toolchain
+        run: |
+          python3 -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt
+          if [ ! -d "$ANDROID_HOME/ndk/27.0.12077973" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.0.12077973'
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          kapk-libdeflate/native/check.sh
+      - &stage
+        name: Stage both modules and verify consumers
+        run: |
+          version=$(sed -n 's/^version=//p' gradle.properties)
+          repo="$RUNNER_TEMP/maven"
+          ./gradlew --max-workers=3 -Dmaven.repo.local="$repo" jvmTest macosArm64Test publishToMavenLocal
+          python3 sdk/checks/maven.py "$repo" "$version"
+          sdk/checks/consumer.sh "$version" "$repo"
 
   publish:
     if: >-
@@ -55,7 +74,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,39 +96,22 @@ jobs:
           cache-read-only: true
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *native
-      - name: Stage publications and test the Maven consumer
-        run: |
-          repo="$RUNNER_TEMP/maven"
-          ./gradlew -Dmaven.repo.local="$repo" jvmTest publishToMavenLocal
-          for module in kapk kapk-{android,jvm,iosarm64,iossimulatorarm64,macosarm64,linuxarm64,linuxx64,mingwx64,js,wasm-js}; do
-            base="$repo/io/github/libchecker/$module/$KAPK_VERSION/$module-$KAPK_VERSION"
-            test -s "$base.pom"
-            test -s "$base.module"
-            case "$module" in
-              kapk|kapk-jvm) test -s "$base.jar" ;;
-              kapk-android) test -s "$base.aar" ;;
-              *) test -s "$base.klib" ;;
-            esac
-          done
-          ./gradlew -p samples/consumer -Dmaven.repo.local="$repo" -PkapkLocalCheck \
-            -PkapkVersion="$KAPK_VERSION" jvmTest compileAndroidMain compileKotlinMacosArm64 \
-            compileKotlinIosArm64 compileKotlinIosSimulatorArm64 compileKotlinLinuxArm64 \
-            compileKotlinLinuxX64 compileKotlinMingwX64 compileKotlinJs compileKotlinWasmJs
+      - *python
+      - *toolchain
+      - *stage
       - name: Publish all targets to GitHub Packages
         env:
           ORG_GRADLE_PROJECT_githubPackagesUsername: ${{ github.actor }}
           ORG_GRADLE_PROJECT_githubPackagesPassword: ${{ github.token }}
-        # Configuration cache allows parallel tasks within this single Gradle project.
-        run: ./gradlew --configuration-cache --max-workers=3 publishAllPublicationsToGithubPackagesRepository
+        # Publish the core coordinates before the add-on which depends on them.
+        run: |
+          ./gradlew --configuration-cache --max-workers=3 :publishAllPublicationsToGithubPackagesRepository
+          ./gradlew --configuration-cache --max-workers=3 :kapk-libdeflate:publishAllPublicationsToGithubPackagesRepository
       - name: Resolve the published modules from GitHub Packages
         env:
           ORG_GRADLE_PROJECT_githubPackagesUsername: ${{ github.actor }}
           ORG_GRADLE_PROJECT_githubPackagesPassword: ${{ github.token }}
-        run: |
-          ./gradlew -p samples/consumer --no-configuration-cache --rerun-tasks \
-            -PkapkVersion="$KAPK_VERSION" jvmTest compileAndroidMain compileKotlinMacosArm64 \
-            compileKotlinIosArm64 compileKotlinIosSimulatorArm64 compileKotlinLinuxArm64 \
-            compileKotlinLinuxX64 compileKotlinMingwX64 compileKotlinJs compileKotlinWasmJs
+        run: sdk/checks/consumer.sh "$KAPK_VERSION"
       - name: Archive the verified Maven repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

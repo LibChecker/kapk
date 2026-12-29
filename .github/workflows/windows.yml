@@ -22,14 +22,21 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-      - run: .\gradlew.bat mingwX64Test --console=plain
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt
+      - run: .\gradlew.bat mingwX64Test :kapk-libdeflate:jvmTest --console=plain
       - name: Check executed tests
         run: |
-          $count = 0
-          foreach ($file in Get-ChildItem build/test-results/mingwX64Test/TEST-*.xml) {
-            $suite = ([xml](Get-Content -Raw $file.FullName)).testsuite
-            $count += [int]$suite.tests - [int]$suite.skipped
+          foreach ($path in @("build/test-results/mingwX64Test", "kapk-libdeflate/build/test-results/mingwX64Test", "kapk-libdeflate/build/test-results/jvmTest")) {
+            $count = 0
+            foreach ($file in Get-ChildItem "$path/TEST-*.xml") {
+              $suite = ([xml](Get-Content -Raw $file.FullName)).testsuite
+              $count += [int]$suite.tests - [int]$suite.skipped
+            }
+            if ($count -eq 0) { throw "No tests ran in $path" }
+            "Executed $count tests in $path" >> $env:GITHUB_STEP_SUMMARY
+            Write-Host "Executed $count tests in $path"
           }
-          if ($count -eq 0) { throw 'No Windows tests ran' }
-          "Executed $count Windows tests" >> $env:GITHUB_STEP_SUMMARY
-          Write-Host "Executed $count Windows tests"
