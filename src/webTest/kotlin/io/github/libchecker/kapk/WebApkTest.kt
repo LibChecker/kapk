@@ -2,7 +2,9 @@
 
 package io.github.libchecker.kapk
 
+import io.github.libchecker.kapk.io.copyBlock
 import kotlinx.coroutines.test.runTest
+import kotlin.test.assertContentEquals
 import org.khronos.webgl.Int8Array
 import org.khronos.webgl.set
 import org.w3c.files.Blob
@@ -12,6 +14,19 @@ import kotlin.test.assertEquals
 private fun file(data: Int8Array): Blob = js("new File([data], 'test.apk')")
 
 class WebApkTest {
+    @Test fun copiesUnalignedSubrangesWithoutOverwritingGuardBytes() {
+        val bytes = Int8Array(40)
+        for (i in 0 until 40) bytes[i] = (i * 31).toByte()
+        val view = bytes.subarray(3, 39)
+        for (n in 0..31) {
+            val output = ByteArray(36) { 7 }
+            view.copyBlock(2, output, 3, n)
+            assertContentEquals(ByteArray(36) { i ->
+                if (i in 3 until 3 + n) ((i + 2) * 31).toByte() else 7
+            }, output)
+        }
+    }
+
     @Test
     fun scopesNestedBrowserFiles() = runTest {
         val bytes = flatSetBytes()

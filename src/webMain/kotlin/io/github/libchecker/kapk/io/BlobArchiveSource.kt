@@ -101,6 +101,14 @@ internal class BlobArchiveSource(private val blob: Blob) : RangeSource {
         inflateStream(stream(range(offset, count)), emit)
     }
 
+    override suspend fun inflateInto(offset: Long, count: Long, target: InflateTarget) {
+        decode(stream(range(offset, count))) { chunk, start, length ->
+            // Never write past the declared size, even when the pooled array is larger.
+            if (length <= target.remaining) chunk.copyBlock(start, target.bytes, target.written, length)
+            target.accept(length)
+        }
+    }
+
     override suspend fun inflatePrefix(offset: Long, count: Long, emit: suspend (ByteArray) -> Unit) {
         inflateStream(prefixStream(range(offset, count)), emit)
     }
@@ -125,6 +133,14 @@ internal actual suspend fun inflateBytes(
 }
 
 private suspend fun inflateStream(input: JsAny, emit: suspend (ByteArray) -> Unit) {
+    decode(input) { chunk, start, length ->
+        emit(ByteArray(length) { chunk[start + it] })
+    }
+}
+
+internal expect fun Int8Array.copyBlock(start: Int, target: ByteArray, offset: Int, count: Int)
+
+private suspend inline fun decode(input: JsAny, deliver: (Int8Array, Int, Int) -> Unit) {
     val reader = inflater(input)
         ?: throw UnsupportedOperationException("DecompressionStream lacks deflate-raw support")
     try {
@@ -135,7 +151,7 @@ private suspend fun inflateStream(input: JsAny, emit: suspend (ByteArray) -> Uni
             while (start < chunk.length) {
                 currentCoroutineContext().ensureActive()
                 val length = minOf(8192, chunk.length - start)
-                emit(ByteArray(length) { chunk[start + it] })
+                deliver(chunk, start, length)
                 start += length
             }
         }
