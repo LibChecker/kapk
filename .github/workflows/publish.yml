@@ -3,6 +3,13 @@ name: Publish Maven packages
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    # GitHub ignores path filters for tag pushes.
+    paths:
+      - '.github/workflows/publish.yml'
+      - '**/*.gradle.kts'
+      - '**/gradle.properties'
+      - 'gradle/wrapper/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -16,13 +23,38 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency: publish-${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # A tag can restore default-branch caches, but cannot reuse another tag's cache.
+  warm:
+    if: github.repository == 'LibChecker/kapk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &native
+          path: ~/.konan/dependencies
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.gradle.kts') }}
+      - run: ./gradlew -Dmaven.repo.local="$RUNNER_TEMP/maven" jvmTest publishToMavenLocal
+
   publish:
-    if: github.repository == 'LibChecker/kapk' && !github.event.deleted
+    if: >-
+      github.repository == 'LibChecker/kapk' && !github.event.deleted &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: read
+      packages: write
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
@@ -39,10 +71,12 @@ jobs:
           test "$RELEASE_TAG" = "v$version"
           git rev-parse HEAD
           echo "KAPK_VERSION=$version" >> "$GITHUB_ENV"
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - *java
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          distribution: temurin
-          java-version: '17'
+          cache-read-only: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *native
       - name: Stage publications and test the Maven consumer
         run: |
           repo="$RUNNER_TEMP/maven"
