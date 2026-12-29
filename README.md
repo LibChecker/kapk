@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.2](https://img.shields.io/badge/GitHub_Packages-0.2.2-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.3](https://img.shields.io/badge/GitHub_Packages-0.2.3-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 kapk is a read-only APK parser for Kotlin Multiplatform. Read a manifest,
@@ -10,7 +10,7 @@ queries with one ZIP32 or ZIP64 index.
 
 The parser runs independently of Android framework services.
 
-[Architecture](#architecture) · [Benchmarks](#benchmarks) · [Kotlin examples](samples/consumer/src/commonMain/kotlin/Example.kt)
+[Optional libdeflate](#optional-libdeflate) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Kotlin examples](samples/consumer/src/commonMain/kotlin/Example.kt)
 
 ## Install from GitHub Packages
 
@@ -55,7 +55,7 @@ For a Kotlin Multiplatform module, add kapk to `commonMain`.
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.2")
+            implementation("io.github.libchecker:kapk:0.2.3")
         }
     }
 }
@@ -65,9 +65,50 @@ For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.2")
+    implementation("io.github.libchecker:kapk:0.2.3")
 }
 ```
+
+### Optional libdeflate
+
+For workloads that read entire compressed DEX files, add this dependency
+to the same block. Keep the versions aligned. Existing calls such as
+`apk.scanDex(query)` and `apk.readEntry(name)` automatically use the
+decoder when eligible. The core package alone ships no libdeflate binaries.
+
+```kotlin
+implementation("io.github.libchecker:kapk-libdeflate:0.2.3")
+```
+
+| Target | How the add-on works |
+| --- | --- |
+| Android API 26+ | The AAR includes arm64-v8a, armeabi-v7a, x86 and x86_64 libraries and R8 consumer rules. No app setup is required. |
+| Desktop JVM | The JAR loads one library from a private temporary directory on macOS or glibc Linux (x64 and arm64), or Windows x64. |
+| Kotlin/Native | The KLIB links the decoder statically on the Apple, Linux and Windows targets listed below. |
+| Browser JS and Wasm | The dependency resolves in `commonMain`. Both targets keep using the browser's `DecompressionStream("deflate-raw")`. |
+
+Android and JVM discover the add-on on the first qualifying read. Missing
+or unloadable binaries leave the platform inflater active. On Kotlin/Native
+the linked module registers itself at startup. If a custom linker discards
+unused modules, call `io.github.libchecker.kapk.libdeflate.installLibdeflate()`
+once in `nativeMain`. To check use in a dedicated test, compare
+`io.github.libchecker.kapk.libdeflate.Libdeflate.decodedEntries` before
+and after a read. This process-wide counter tracks raw decodes before ZIP
+validation.
+
+The decoder handles whole DEFLATED entries from top-level files and byte
+arrays. It accepts up to 8 MiB of compressed input and 1–32 MiB of declared
+output. The workspace must fit `ApkOptions.maxBufferBytes`, including
+both arrays, possible JNI copies and 64 KiB of decoder headroom. Only one
+workspace can be active per shared read budget. Prefix and streaming reads,
+nested APKs, custom sources, active JVM read-ahead and reads with tight
+budgets use the existing platform path.
+
+Cancellation is checked during decoding and CRC calculation. A failed or
+cancelled decode keeps its input and produced-byte charges. Corrupt entries
+are never retried with a second decoder. See the
+[paired measurements](#full-dex-scans-with-libdeflate) for speed, memory
+and package size.
 
 ### Use a local checkout
 
@@ -77,8 +118,8 @@ needs no GitHub credentials.
 
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
 supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
-kapk checkout to test local sources. Add `-PkapkVersion=0.2.2` to resolve
-the published modules. Both use checked-in fixture bytes.
+kapk checkout to test local sources. Add `-PkapkVersion=0.2.3` to resolve
+the published modules and `-PkapkAccelerated` to include the add-on.
 
 ## Choose an API
 
@@ -107,10 +148,13 @@ For plain JavaScript or TypeScript, run `./gradlew packJsSdk` with Node.js
 and npm on PATH. The [browser SDK](sdk/README.md) is available as
 `build/sdk/kapk.mjs` or a local npm tarball in `build/`.
 
-For Swift, run `./gradlew assembleKapkReleaseXCFramework` on macOS with
+For Swift, run `./gradlew :assembleKapkReleaseXCFramework` on macOS with
 Xcode. The static framework at `build/XCFrameworks/release/Kapk.xcframework`
 contains ARM64 device and simulator slices. The [Swift example](sdk/apple/Smoke.swift)
 opens a file, reads the manifest, and follows a resource alias.
+For acceleration, build `:kapk-libdeflate:assembleKapkReleaseXCFramework`
+and use the single `Kapk.xcframework` under `kapk-libdeflate/build/XCFrameworks/release`.
+It already exports the core API. Link only one framework.
 
 ## Build and test
 
@@ -119,6 +163,16 @@ device or emulator running API 26 or later. Set `ANDROID_HOME` to the SDK
 directory and select a device from `adb devices`. The Apple tasks require
 an Apple silicon Mac and Xcode. The iOS tests also need a simulator runtime.
 
+Building the add-on from source also requires Python 3.12+, Git, curl,
+Android NDK 27.0.12077973 for Android, and Zig 0.14.1 for Linux and Windows
+cross-compilation, including the desktop JAR. Install the pinned Zig wheel
+in a Python environment with
+`python3 -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt`
+or set `KAPK_ZIG` to the Zig executable. The build downloads and verifies
+[libdeflate 1.27](kapk-libdeflate/native/README.md). Maven consumers need
+none of these additional tools. Prefix tasks with `:` to build just the core,
+for example `./gradlew :jvmTest`.
+
 ```sh
 ./gradlew assemble
 ./gradlew jvmTest macosArm64Test jsBrowserTest wasmJsBrowserTest testAndroidHostTest
@@ -126,6 +180,7 @@ ANDROID_SERIAL="<serial>" ./gradlew connectedAndroidDeviceTest
 ./gradlew iosSimulatorArm64Test
 ./gradlew linkDebugTestLinuxArm64 linkDebugTestLinuxX64
 ./sdk/checks/linux.sh
+./sdk/checks/linux.sh --libdeflate
 ./gradlew linkDebugTestMingwX64
 ```
 
@@ -751,6 +806,40 @@ We measured the same four APKs on a Pixel 9a running Android 17 and
 an M2 Pro Mac running OpenJDK 17. Timings show **P50 / P95** unless marked otherwise.
 The file cache was warm. Fresh reads include opening and closing the
 archive.
+
+### Full DEX scans with libdeflate
+
+These are **system → add-on median milliseconds (time saved)** for 0.2.3.
+Each timed scan opens the file, reads the directory, inflates the root DEX
+entries, checks sizes and CRCs, runs the query and closes the archive.
+The table query looks for a class, a pool string and build markers. The
+mixed query also reads metadata and inspects instruction operands.
+
+| Runtime and query | WeChat | QQ | Douyin | Bilibili |
+| --- | ---: | ---: | ---: | ---: |
+| Pixel 9a · Table | 631 → 381 (39.7%) | 1,359 → 774 (43.0%) | 1,477 → 892 (39.6%) | 956 → 577 (39.6%) |
+| Pixel 9a · Mixed | 711 → 483 (32.0%) | 2,095 → 1,398 (33.3%) | 1,612 → 1,041 (35.5%) | 1,239 → 877 (29.2%) |
+| Mac JVM · Table | 639 → 281 (56.1%) | 1,406 → 619 (56.0%) | 1,514 → 678 (55.3%) | 985 → 445 (54.8%) |
+| Mac JVM · Mixed | 668 → 311 (53.4%) | 1,454 → 702 (51.7%) | 1,556 → 720 (53.7%) | 1,044 → 506 (51.5%) |
+| macOS Native · Table | 339 → 269 (20.8%) | 694 → 535 (22.8%) | 764 → 610 (20.2%) | 545 → 430 (21.0%) |
+| macOS Native · Mixed | 396 → 330 (16.6%) | 1,115 → 911 (18.3%) | 877 → 741 (15.5%) | 730 → 627 (14.2%) |
+
+The Android release build ran 15 pairs per query, and each Mac runtime ran
+9 pairs. The first Bilibili mixed run fell short of 30%. A separate 21-pair
+repeat starting in reverse order measured 1,145 → 781 ms (31.8%). All 154
+DEX files matched byte for byte. The decoder handled 152 of them. Two
+Bilibili entries were under 1 MiB.
+
+On the Pixel, the add-on increased median allocation by 0.2–3.9 MiB per
+scan. In separate processes, peak RSS increased by 0.5–38.9 MiB. Across
+100 cancellations observed in JNI, median time to exit was 0.76 ms and
+P95 was 2.07 ms. The arm64 library was 15,448 bytes. The universal
+four-ABI sample APK grew by 110,898 bytes including packaging and alignment.
+
+See the [paired CSV](benchmarks/market/libdeflate.csv) for P95, CPU time
+and memory, the [test method](benchmarks/market/README.md#optional-libdeflate)
+for reproduction and the [R8 comparison](benchmarks/README.md#r8-size-for-the-same-consumer)
+for core-only costs. The earlier comparisons below use the platform backends.
 
 ### Entry reads and XML decoding
 

@@ -8,6 +8,9 @@ targets.
 
 - Run `./gradlew assemble` to check artifacts and shared Kotlin metadata.
   A target build can pass while an intermediate source set still fails.
+- Use a leading colon for core-only tasks, such as `./gradlew :jvmTest`.
+  Unqualified tasks also build `kapk-libdeflate`. See the README for NDK,
+  Python and Zig requirements. Keep native binaries out of the core.
 - Run `./gradlew jvmTest macosArm64Test jsBrowserTest wasmJsBrowserTest testAndroidHostTest`
   for host tests and headless Chrome. Run `ANDROID_SERIAL="$serial" ./gradlew connectedAndroidDeviceTest`
   with the selected device serial for Android instrumentation.
@@ -25,9 +28,9 @@ targets.
 
 ## Architecture
 
-- Start with one publishable Kotlin Multiplatform module. Use internal
-  packages for format readers. Split modules only when a consumer or
-  dependency requires a separate artifact.
+- Keep format readers in internal packages in `kapk`. The optional
+  `kapk-libdeflate` module depends on the core and is released at the same
+  version. Keep its JNI, C interop, native libraries and R8 rules there.
 - Keep binary parsing, queries, models, limits, and errors in `commonMain`.
   Confine platform file access, decompression, and JS interop to adapters.
   Keep Android framework types and LibChecker dependencies out of the public API.
@@ -75,6 +78,10 @@ targets.
 - Keep each query's cursor and inflater private. Share only a complete
   index. Coordinate concurrent index construction and serialize access to
   sources that cannot handle concurrent reads.
+- Only try whole-entry acceleration before reading compressed input.
+  Include the full reused arrays and possible JNI copies in the workspace
+  check. Settle output reservations even on cancellation. Keep the platform
+  path for prefixes, streams, nested inputs and active JVM read-ahead.
 - Close sources opened by kapk. Leave borrowed sources open. Release entry
   readers and inflaters on success, failure, and cancellation. Reject reads
   after the archive closes.
@@ -107,6 +114,15 @@ targets.
 - Keep Android and desktop JVM bytecode at Java 17. Check both target
   compilation and the consumer R8 run in [benchmarks](benchmarks/README.md).
   Keep optional LibChecker sources confined to the comparison test build.
+- For decoder changes, run `kapk-libdeflate/native/check.sh` and
+  `ANDROID_SERIAL="$serial" samples/accelerator/check.sh`. Verify the plain,
+  accelerated and missing-ABI flavors. Run `sdk/checks/linux.sh --libdeflate`
+  after linking both Linux add-on tests. Keep the independent Native
+  registration test free of references to the add-on.
+- Before tagging, stage both modules with `publishToMavenLocal` in an
+  isolated Maven repository. Check `sdk/checks/maven.py` and
+  `sdk/checks/consumer.sh` as in [.github/workflows/publish.yml](.github/workflows/publish.yml).
+  The macOS build includes all JVM binaries and Apple static libraries.
 
 - Run shared fixtures on all five initial targets. Compare normalized values
   and completeness. Record the browser and target for web runs. A Node.js

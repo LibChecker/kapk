@@ -58,3 +58,10 @@ for i in 0 1 2 3; do
     done
     run "$i-cancel" "$i" cancel AB 25
 done
+# Keep this independent, reverse-order repeat separate from the first run.
+for ((j=0;j<40;j++)); do
+    heat=$(device shell dumpsys thermalservice | awk '/Thermal Status:/{print $3;exit}')
+    if test "$heat" = 0; then break; fi
+    sleep 5
+done
+run 1-mixed-repeat 1 mixed BA 21

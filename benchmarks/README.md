@@ -177,23 +177,40 @@ latency on this compressed entry. Streaming saved about
 ### R8 size for the same consumer
 
 Run `python3 benchmarks/r8_size.py --dex --scan --overview` after
-`assembleAndroidMain`. R8 9.5.29 targeted API 26 in release mode. The
-prior library is `981fc2c` and the current library is `e1305c4`. Values
-are bytes for the whole sample consumer, using identical Java entry points.
+`:assembleAndroidMain`. R8 9.5.29 targeted API 26 in release mode. These
+figures compare the core AAR in 0.2.2 (`0020cd8`) and 0.2.3, using identical
+Java entry points. Values are bytes for the whole sample consumer.
 
 | Reachable code | Prior raw DEX | Current raw DEX | Prior zlib-9 | Current zlib-9 | Compressed change |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Dependencies only | 52,944 | 52,944 | 28,481 | 28,481 | 0 |
-| Basic manifest | 222,916 | 222,920 | 119,324 | 119,332 | +8 |
-| DEX view | 267,076 | 267,068 | 143,292 | 143,286 | -6 |
-| Typed instructions | 293,720 | 293,712 | 157,841 | 157,835 | -6 |
-| Reference IDs | 288,096 | 288,088 | 155,296 | 155,290 | -6 |
-| Batch scan | 323,220 | 323,536 | 174,255 | 174,630 | +375 |
-| Batch with caller index | 332,640 | 332,952 | 179,874 | 180,202 | +328 |
-| Class stream | 295,472 | 305,520 | 160,092 | 165,014 | +4,922 |
-| APK overview | 280,396 | 280,780 | 151,235 | 151,379 | +144 |
+| Basic manifest | 203,536 | 206,260 | 108,568 | 109,828 | +1,260 |
+| DEX view | 249,648 | 252,324 | 133,376 | 134,805 | +1,429 |
+| Typed instructions | 274,948 | 277,920 | 147,389 | 148,919 | +1,530 |
+| Reference IDs | 267,792 | 270,632 | 144,204 | 145,764 | +1,560 |
+| Batch scan | 303,308 | 306,208 | 163,286 | 164,787 | +1,501 |
+| Batch with caller index | 310,784 | 313,668 | 167,805 | 169,281 | +1,476 |
+| Class stream | 293,200 | 294,692 | 158,592 | 159,337 | +745 |
+| APK overview | 271,844 | 273,692 | 146,455 | 147,433 | +978 |
 
-The basic reader adds 90,851 compressed bytes over dependencies alone.
-The overview adds 122,898 bytes. The Android artifact excludes the JVM
-read-ahead implementation and browser adapters. A consumer that calls
-more entry points can retain a different set of classes.
+The batch scan grew by 2,900 raw DEX bytes, above the 2 KiB target. All
+compressed deltas were below 2 KiB. The basic reader adds 81,347 compressed
+bytes over dependencies alone and the overview adds 118,952 bytes.
+
+The [Android consumer](../samples/accelerator) also measures the incremental
+cost of adding `kapk-libdeflate` to the 0.2.3 core. Build both release
+flavors without `-Pbenchmark`. The signed universal APK grew from 118,647
+to 229,545 bytes, including ZIP alignment and signing. Its DEX grew from
+195,108 to 197,472 bytes. The native payload was 15,448 bytes for arm64-v8a,
+14,740 for armeabi-v7a, 29,268 for x86 and 28,176 for x86_64. A split
+delivery can include only the matching ABI. The core AAR contains no JNI
+libraries.
+
+```sh
+./gradlew -p samples/accelerator assemblePlainRelease assembleAcceleratedRelease
+ANDROID_SERIAL="<serial>" samples/accelerator/check.sh
+```
+
+The probe verifies automatic activation in debug and R8 release builds.
+It also builds a release with the JNI library deliberately excluded to
+check fallback. Rebuild the standard release before measuring size.

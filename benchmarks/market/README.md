@@ -30,6 +30,79 @@ All four manifests and all 154 root DEX entries use DEFLATE. AAPT2
 component counts under `application`. Providers under `queries` are
 visibility requests. They do not count as declared components.
 
+## Optional libdeflate
+
+[libdeflate.csv](libdeflate.csv) compares the two decoders in the same
+0.2.3 build. The Pixel 9a ran Android 17 with a minified release consumer
+under `app_process`. The M2 Pro ran OpenJDK 17 and a release
+`macosArm64` executable. These measurements cover serial scans with a
+warm file cache. Startup, native library loading, byte comparisons and
+result equality checks are outside the timer. JNI calls and buffer
+management during the scan are inside it.
+
+Both variants use `Apk.open(file).use { ... }` with a 512 MiB cumulative
+output limit. The baseline sets `maxBufferBytes` to the largest DEX,
+leaving room for the existing output array but too little for the optional
+workspace. The other variant uses the default 64 MiB. Each timed call
+checks the number of native decodes, ordered file headers, completeness
+and equality of the entire query result against the system path. Android
+and JVM also compare each DEX with `ZipFile`. Native compares the bytes
+against system zlib.
+
+| APK | DEX compressed bytes | DEX output bytes | Accelerated / total |
+| --- | ---: | ---: | ---: |
+| WeChat | 77,457,703 | 192,336,284 | 18 / 18 |
+| QQ | 163,031,185 | 451,638,900 | 43 / 43 |
+| Douyin | 185,063,334 | 476,448,976 | 54 / 54 |
+| Bilibili | 131,225,405 | 338,445,816 | 37 / 39 |
+
+Each invocation builds one index and reads all root DEX entries. The
+byte counts above cover their payloads only. Directory and header I/O
+are included in latency. Bilibili's `classes2.dex` and `classes33.dex`
+are below the 1 MiB output threshold.
+
+`markers` matches the [table query](../../README.md#dex-table-queries-in-seconds).
+`mixed` adds annotation and operand work. Three warmup pairs precede 15
+measured pairs on Android or 9 on each Mac runtime. Pairs alternate order.
+P95 uses nearest rank and equals the maximum for these sample counts.
+`reduction_pct` compares the two medians. `paired_reduction_pct` is the
+median of per-pair reductions. Android thermal status ranged from 0 to 1.
+The Bilibili mixed result was 29.2% by the first measure and 32.0% by
+the second. The independent 21-pair `mixed-repeat` reversed the starting
+order and recorded 31.8% and 31.7% respectively. The first run stays in
+the main table. On macOS Native, QQ mixed P95 rose from 1,580 to 1,585 ms
+despite the lower median.
+
+Android CPU time comes from `Process.getElapsedCpuTime()` and allocation
+from ART's cumulative bytes allocated. RSS is `VmHWM` after three scans in
+a fresh process per variant. PSS is a single `Debug.getPss()` reading at
+that point, sensitive to GC timing. The largest RSS increase was WeChat
+mixed (319.3 → 358.2 MiB). Memory figures describe the whole process.
+The workspace limit only bounds the decoder's arrays, possible copies
+and scratch space.
+
+For cancellation, a separate probe observed the worker inside JNI before
+cancelling its coroutine. It checked cancellation propagation, no new
+successful decode, and a subsequent read on the same archive. Across 25
+samples per APK, cancel-to-join time was 0.756 ms at P50, 2.074 ms at
+P95 and 3.439 ms at maximum. Cancellation latency depends on the device
+and scheduling.
+
+To reproduce, put the four APKs named in
+[the device runner](../libdeflate/run.sh) in `build/market-benchmark/inputs`.
+Run each benchmark separately from the repository root. Set `pixel` to
+the logs directory printed by the first command.
+
+```sh
+ANDROID_SERIAL="<serial>" benchmarks/libdeflate/run.sh
+./gradlew :kapk-libdeflate:decoderBenchmark -Pkapk.decoderBenchmark --rerun --console=plain > build/jvm-decoder.log
+./gradlew -p samples/consumer -PkapkAccelerated -Pkapk.decoderBenchmark linkReleaseExecutableMacosArm64
+apk=build/market-benchmark/inputs
+samples/consumer/build/bin/macosArm64/releaseExecutable/kapk-consumer.kexe \
+    "$apk/QQ-9.5.0.apk" "$apk/哔哩哔哩-9.24.0.apk" "$apk/微信-8.0.81.apk" "$apk/抖音-41.7.0.apk" > build/native-decoder.log
+python3 benchmarks/libdeflate/report.py "$pixel" build/jvm-decoder.log build/native-decoder.log
+```
+
 ## Entry reads and XML decoding
 
 [Paired timings](entry-paths.csv) use the same four input files as the
