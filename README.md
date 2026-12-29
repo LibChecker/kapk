@@ -746,6 +746,40 @@ an M2 Pro Mac running OpenJDK 17. Timings show **P50 / P95** unless marked other
 The file cache was warm. Fresh reads include opening and closing the
 archive.
 
+### Entry reads and XML decoding
+
+The table shows **before → after P50 in milliseconds** for each change
+on the four APKs. Each row isolates one operation. The browser DEX rows
+include decompression and CRC verification. The manifest rows start
+with uncompressed entry bytes. These reductions do not add up to a single
+APK scan time.
+
+| Runtime and operation | WeChat | QQ | Douyin | Bilibili |
+| --- | ---: | ---: | ---: | ---: |
+| Pixel · Read all of `resources.arsc` | 11.03 → 5.97 | 16.12 → 8.99 | 21.28 → 12.22 | 47.42 → 25.70 |
+| Pixel · Read the largest stored asset | 5.46 → 3.04 | 19.13 → 11.11 | 2.75 → 1.53 | 1.85 → 1.15 |
+| Pixel · Stream the primary DEX to EOF | 31.59 → 27.41 | 41.23 → 33.50 | 26.22 → 22.71 | 39.94 → 35.70 |
+| Chrome JS · Copy DEX output directly | 42.90 → 32.00 | 49.10 → 39.10 | 34.20 → 26.70 | 48.80 → 39.20 |
+| Chrome Wasm · Copy DEX output directly | 128.10 → 102.30 | 152.60 → 119.50 | 112.80 → 88.20 | 147.80 → 121.30 |
+| Chrome JS · Process eight CRC bytes at a time | 83.30 → 31.50 | 101.80 → 39.80 | 73.20 → 30.20 | 97.20 → 38.50 |
+| Chrome JS · Parse the full manifest | 6.40 → 5.40 | 4.40 → 3.80 | 7.10 → 6.20 | 3.80 → 3.30 |
+| macOS Release · Parse the full manifest | 4.36 → 4.07 | 2.64 → 2.27 | 6.97 → 6.22 | 2.46 → 1.80 |
+
+Reading complete stored entries cut median cumulative allocation by
+about half on Android and JVM. This affects extraction. Sparse resource
+queries continue to read only the pages they need. For the Pixel stream
+test, median allocation fell another 87.6–90.6% relative to the previous
+reader with a reusable output block.
+
+JS and Wasm both copy browser output directly for complete Blob reads.
+Only JS uses slicing-by-eight CRC32. The XML string pool uses a platform
+decoder on JS and a bulk copy on Native. The platform UTF-16 trials on
+Android and JVM increased full manifest time on all four inputs.
+
+See the [paired measurements](benchmarks/market/entry-paths.csv) and
+[test methods](benchmarks/market/README.md#entry-reads-and-xml-decoding)
+for P95, allocation counters, repeat runs and rejected variants.
+
 ### Platform changes on the primary DEX
 
 These paired measurements isolate one operation on `classes.dex` per APK.

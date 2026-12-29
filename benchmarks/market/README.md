@@ -30,6 +30,115 @@ All four manifests and all 154 root DEX entries use DEFLATE. AAPT2
 component counts under `application`. Providers under `queries` are
 visibility requests. They do not count as declared components.
 
+## Entry reads and XML decoding
+
+[Paired timings](entry-paths.csv) use the same four input files as the
+earlier platform runs. The baseline is `182c37f`. Each pair changes
+one operation. Positive percentages indicate a reduction in median time.
+The CSV includes rejected variants. The acceptance threshold was at least
+10% less median time or 20% less cumulative allocation on the target
+workload. We also checked P95 across repeated runs.
+
+The Pixel 9a ran Android 17 with the device test APK via `app_process`.
+The M2 Pro ran the JVM test worker, macOS arm64 Release and Chrome
+Headless 159 for JS and Wasm. These were warm-cache tests. P50 is
+the median and P95 is the nearest rank. We alternated the old and trial
+order each round. ART counters cover the process and JVM counters cover
+the test thread. Empty allocation fields mean the counter was unavailable.
+
+### Reading stored and compressed entries
+
+Each timed call started after opening a fresh archive and finding the
+entry. The Android and JVM tests used five warmups and 21 samples per
+variant. We compared output with `java.util.zip.ZipFile` outside the
+timer.
+
+* `resources` reads the entire stored `resources.arsc`. `asset` reads
+  the largest stored entry under `assets/` in each APK. The reference
+  copied streaming chunks to an exact-size array. The new reader copies
+  each cached page straight into that array and checks CRC incrementally.
+  Sparse resource queries still use their paged reader.
+* `stream64k` and `stream377` open a blocking stream on `classes.dex`,
+  fill a preallocated array with requests of up to 65,536 or 377 bytes,
+  read through EOF and close. `firstByte` reads one byte and closes
+  without draining the entry. The baseline uses the coroutine reader.
+  The trial pulls from the inflater and reuses an 8 KiB output buffer.
+  It still bridges suspending work when resolving the local header,
+  refilling compressed input or waiting for the budget lock.
+
+The JVM repeat reversed the order and used 31 samples per variant.
+Host load varied, especially during the first two runs. Bilibili P95
+increased in both for the largest asset and for 377-byte stream requests.
+A separate run after the builds finished used 11 warmups and 101 samples
+per variant on those two cases. Asset P95 fell from 0.580 to 0.411 ms
+and stream P95 from 43.110 to 38.173 ms. The CSV includes all three
+runs as `main`, `repeat` and `tail`. Allocation savings were more consistent
+than tail latency. The tests did not isolate peak process memory or CPU
+time.
+
+### Browser copies and checksums
+
+The browser tests used four warmups and 21 samples. `Dex` denotes
+`classes.dex` and `Xml` denotes `AndroidManifest.xml`. All variants use
+the browser's raw DEFLATE decoder.
+
+* `copyDex` and `copyXml` time a complete entry read with the original
+  bytewise CRC. The trial copies the decoder output into the destination
+  with a typed array on JS and four-byte DataView reads on Wasm.
+* `crcDex` and `crcXml` hold direct copying fixed and compare bytewise
+  CRC with slicing-by-eight. Timings cover destination allocation,
+  inflation, copying and validation on an open archive with known data
+  offsets. The eight tables occupy 8 KiB. We kept them only on JS.
+  Wasm saved just 1.5–3.3% on the primary DEX.
+* `copyDexWithBulkCrc` and `copyXmlWithBulkCrc` hold slicing-by-eight
+  fixed and change only the output copy. On JS this isolates the copy
+  improvement with the final checksum implementation. The corresponding
+  Wasm rows are experimental. Use `copyDex` and `copyXml` for the retained
+  Wasm configuration.
+
+### UTF-16 trials
+
+We timed 21 measurements after 11 warmups using bytes already extracted
+from each APK. `manifest` parses a full binary manifest. `xmlPool`
+decodes every string in its UTF-16 pool. `typePool100` decodes the first
+resource package's type-name pool 100 times using the same in-memory
+pool reader. The four type-name pools have only 21–23 names each.
+The global resource pools use UTF-8.
+
+JS used TextDecoder with BOM preservation. A possible replacement
+character triggers the original code-unit reader. Native copied the
+little-endian code units into a pinned character array. The repeat rows
+combine three more macOS Release processes. Across those runs median
+time to decode every XML pool string fell 62.7–67.5%. Full manifest
+medians fell 6.6–26.9%, with wide P95 variation. Douyin P95 rose from
+37.41 to 50.40 ms in the repeat after falling in the first run. We limited these changes
+to binary XML strings of 1–4,096 code units. Longer strings keep the
+cancellation checks in the original loop. Resource tables keep their
+original decoder. Android and JVM rejected the UTF-16LE String constructor
+after it increased full manifest time and allocation on all four inputs.
+Wasm keeps its existing decoder.
+
+### Artifact sizes
+
+Compared with the preceding build, the JS module grew from 517,112 to
+519,802 bytes. Gzip grew from 141,868 to 142,563 bytes and Brotli from
+114,312 to 114,806 bytes. The existing API 26 R8 profiles ranged from
+5,884 fewer DEX bytes for the manifest reader to 188 more for the overview.
+The class visitor grew by 176 bytes. Those consumers do not exercise
+the blocking InputStream adapter. These are whole-build deltas.
+
+### Agreement checks
+
+All four files ran on Pixel 9a, JVM, macOS arm64, Linux arm64 and x64,
+iOS Simulator arm64, and JS and Wasm in Chrome Headless 159. The checks
+required complete results and compared package name, entry count, root
+DEX count, native library count, full manifest component count, primary
+DEX class count and ordered class descriptor hashes. They also compared
+hashes of sorted locales, primary DEX bytes, the whole resource table and
+the largest stored asset. Within each runtime the pull reader had to
+reproduce the primary DEX byte for byte. These checks cover the primary
+DEX body and the overview of the other entries.
+
 ## Platform measurements
 
 [Paired operation results](platform.csv) use the four input hashes above.
