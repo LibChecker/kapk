@@ -81,7 +81,7 @@ jobs:
         run: |
           repo="$RUNNER_TEMP/maven"
           ./gradlew -Dmaven.repo.local="$repo" jvmTest publishToMavenLocal
-          for module in kapk kapk-{android,jvm,iosarm64,iossimulatorarm64,macosarm64,linuxarm64,linuxx64,js,wasm-js}; do
+          for module in kapk kapk-{android,jvm,iosarm64,iossimulatorarm64,macosarm64,linuxarm64,linuxx64,mingwx64,js,wasm-js}; do
             base="$repo/io/github/libchecker/$module/$KAPK_VERSION/$module-$KAPK_VERSION"
             test -s "$base.pom"
             test -s "$base.module"
@@ -94,7 +94,7 @@ jobs:
           ./gradlew -p samples/consumer -Dmaven.repo.local="$repo" -PkapkLocalCheck \
             -PkapkVersion="$KAPK_VERSION" jvmTest compileAndroidMain compileKotlinMacosArm64 \
             compileKotlinIosArm64 compileKotlinIosSimulatorArm64 compileKotlinLinuxArm64 \
-            compileKotlinLinuxX64 compileKotlinJs compileKotlinWasmJs
+            compileKotlinLinuxX64 compileKotlinMingwX64 compileKotlinJs compileKotlinWasmJs
       - name: Publish all targets to GitHub Packages
         env:
           ORG_GRADLE_PROJECT_githubPackagesUsername: ${{ github.actor }}
@@ -109,7 +109,7 @@ jobs:
           ./gradlew -p samples/consumer --no-configuration-cache --rerun-tasks \
             -PkapkVersion="$KAPK_VERSION" jvmTest compileAndroidMain compileKotlinMacosArm64 \
             compileKotlinIosArm64 compileKotlinIosSimulatorArm64 compileKotlinLinuxArm64 \
-            compileKotlinLinuxX64 compileKotlinJs compileKotlinWasmJs
+            compileKotlinLinuxX64 compileKotlinMingwX64 compileKotlinJs compileKotlinWasmJs
       - name: Archive the verified Maven repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

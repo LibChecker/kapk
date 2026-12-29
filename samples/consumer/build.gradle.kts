@@ -18,6 +18,7 @@ kotlin {
     iosSimulatorArm64()
     linuxArm64()
     linuxX64()
+    mingwX64()
     js { browser() }
     wasmJs { browser() }
 

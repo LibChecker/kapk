@@ -100,6 +100,7 @@ the published modules. Both use checked-in fixture bytes.
 | macOS on Apple silicon | `macosArm64` | File path, byte array, custom source |
 | iOS devices and Apple silicon simulators | `iosArm64`, `iosSimulatorArm64` | File path, byte array, custom source |
 | Linux | `linuxArm64`, `linuxX64` | File path, byte array, custom source |
+| Windows x64 (source build) | `mingwX64` | File path, byte array, custom source |
 | Browser | `js`, `wasmJs` | File, Blob, byte array, custom source |
 
 For plain JavaScript or TypeScript, run `./gradlew packJsSdk` with Node.js
@@ -125,7 +126,13 @@ ANDROID_SERIAL="<serial>" ./gradlew connectedAndroidDeviceTest
 ./gradlew iosSimulatorArm64Test
 ./gradlew linkDebugTestLinuxArm64 linkDebugTestLinuxX64
 ./sdk/checks/linux.sh
+./gradlew linkDebugTestMingwX64
 ```
+
+On Apple silicon, the last command cross-compiles the Windows x64 test
+executable. Run `gradlew.bat mingwX64Test` on Windows to execute the suite.
+The [Windows workflow](.github/workflows/windows.yml) checks that tests ran.
+The Windows target is not included in the 0.2.1 packages.
 
 Replace `<serial>` with the device serial. The browser tasks use headless
 Chrome. The Linux script runs cross-compiled tests in isolated Debian

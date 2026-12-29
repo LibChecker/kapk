@@ -3,12 +3,14 @@
 package io.github.libchecker.kapk.zip
 
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import platform.zlib.crc32 as updateCrc
 
 internal actual fun crc32(): Checksum = object : Checksum {
-    private var state = 0uL
+    // zlib uses unsigned long, which is 32 bits on Windows and 64 on our Unix targets.
+    private var state = updateCrc(0u.convert(), null, 0u)
     override val value get() = state.toLong()
 
     override fun update(bytes: ByteArray, offset: Int, count: Int) {

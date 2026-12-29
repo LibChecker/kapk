@@ -17,7 +17,7 @@ targets.
   Then repeat the full checks with normal settings.
 - Keep shared fixtures in `commonTest`. The `local` source sets cover Android,
   JVM, and Kotlin/Native. The `java` subgroup covers Android and JVM. Keep
-  iOS, macOS, and Linux file adapters in `nativeMain`. The `web` source sets
+  iOS, macOS, Linux and Windows file adapters in `nativeMain`. The `web` source sets
   cover browser JS and Wasm. Keep npm exports in `jsMain`.
 - When updating Okio, rerun the truncated and empty stream cases. The JVM
   inflater can probe for EOF after a valid stream. Okio Native can treat
@@ -227,6 +227,9 @@ timings. See [DEX measurements](benchmarks/README.md#dex-measurements).
 
 ## Platform checks
 
+- Cross-link Windows x64 tests with `./gradlew linkDebugTestMingwX64`.
+  Run `gradlew.bat mingwX64Test` on Windows and check the executed test count.
+  Keep zlib calls portable across 32-bit and 64-bit C `unsigned long` types.
 - Cross-link Linux tests with `./gradlew linkDebugTestLinuxArm64 linkDebugTestLinuxX64`.
   Run `./sdk/checks/linux.sh` on a Docker host supporting both architectures.
   A skipped Linux test task on macOS does not count as execution.
