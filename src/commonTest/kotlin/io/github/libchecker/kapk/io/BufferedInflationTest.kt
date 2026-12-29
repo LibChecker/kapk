@@ -10,6 +10,19 @@ class BufferedInflationTest {
     private val block = ByteArray(65535) { (it * 31).toByte() }
     private val stream = byteArrayOf(0, -1, -1, 0, 0) + block + byteArrayOf(1, -1, -1, 0, 0) + block
 
+    @Test fun crcMatchesAtEveryBlockBoundaryAndUnalignedOffset() {
+        val data = ByteArray(1031) { (it * 37 + it / 3).toByte() }
+        for (start in 0..7) {
+            val expected = Crc32().apply { update(data, start, 1024) }.value
+            for (step in 1..17) {
+                val actual = crc32()
+                for (i in 0 until 1024 step step) actual.update(data, start + i, minOf(step, 1024 - i))
+                actual.update(data, data.size, 0)
+                assertEquals(expected, actual.value)
+            }
+        }
+    }
+
     @Test fun checksumSegmentsMatchThePortableReader() {
         val input = "0123456789-".encodeToByteArray()
         val checksum = crc32()
