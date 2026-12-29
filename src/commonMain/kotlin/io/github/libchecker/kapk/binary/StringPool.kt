@@ -73,7 +73,9 @@ private class PoolLayout(
         }
     }
 
-    inline fun decode(index: Int, checkCancelled: () -> Unit, read: (Long, Int) -> BinaryReader): String {
+    inline fun decode(
+        index: Int, checkCancelled: () -> Unit, xml: Boolean = false, read: (Long, Int) -> BinaryReader,
+    ): String {
         val offset = read(headerSize + 4L * index, 4).readU32Le()
         val start = stringsStart + offset
         require(start < stringsEnd)
@@ -91,12 +93,14 @@ private class PoolLayout(
             require(input.readU8() == 0)
             value
         } else {
-            val data = CharArray(chars) { i ->
-                if (i % 4096 == 0) checkCancelled()
+            if (chars > 0) checkCancelled()
+            val fast = if (xml && chars in 1..4096) input.tryReadXmlUtf16(chars) else null
+            val value = fast ?: CharArray(chars) { i ->
+                if (i > 0 && i % 4096 == 0) checkCancelled()
                 input.readU16Le().toChar()
-            }
+            }.concatToString()
             require(input.readU16Le() == 0)
-            data.concatToString()
+            value
         }
         require(text.length == chars) { "String pool length mismatch" }
         charsLeft -= chars
@@ -131,7 +135,7 @@ internal class XmlStringPool(
     fun get(index: Long): String {
         require(index in 0 until count.toLong()) { "Invalid string pool index $index of $count" }
         val i = index.toInt()
-        return decoded[i] ?: layout.decode(i, checkCancelled) { offset, size ->
+        return decoded[i] ?: layout.decode(i, checkCancelled, xml = true) { offset, size ->
             // Share the resident cursor. Keep a short length header at the style
             // boundary fenced in just as tightly as the paged decoder.
             if (size < 4) chunk.windowAt(offset.checkedInt(), size)

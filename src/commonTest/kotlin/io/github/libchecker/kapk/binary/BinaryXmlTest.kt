@@ -37,6 +37,18 @@ internal suspend fun fixtureEntry(path: String, bytes: ByteArray = baseApk()): B
 }
 
 class BinaryXmlTest {
+    @Test fun xmlPoolPreservesBomSurrogatesAndLongStrings() {
+        for (text in listOf("", "\uFEFFx", "\uFFFD", "\uD800x\uDC00", "😀", "A".repeat(4097))) {
+            val data = u16(text.length) + ByteArray(text.length * 2) { i ->
+                (text[i / 2].code ushr (8 * (i % 2))).toByte()
+            } + u16(0)
+            val bytes = u16(1) + u16(28) + u32(32L + data.size) + u32(1) + u32(0) +
+                u32(0) + u32(32) + u32(0) + u32(0) + data
+            val reader = io.github.libchecker.kapk.io.BinaryReader(bytes)
+            assertEquals(text, XmlStringPool(reader, 28) {}.get(0))
+        }
+    }
+
     @Test
     fun matchesAapt2ManifestTree() = runTest {
         val events = mutableListOf<XmlEvent>()

@@ -48,6 +48,14 @@ internal class BinaryReader(
         bytes.copyInto(destination, offset, index, index + count)
     }
 
+    /** A miss leaves the cursor in place for exact code-unit decoding. */
+    fun tryReadXmlUtf16(chars: Int): String? {
+        require(chars in 1..remaining / 2)
+        val value = decodeUtf16(bytes, start + position, chars) ?: return null
+        position += 2 * chars
+        return value
+    }
+
     fun readUtf8(count: Int): String {
         val at = take(count)
         return bytes.decodeToString(at, at + count, throwOnInvalidSequence = true)
@@ -121,3 +129,5 @@ internal class BinaryReader(
         return value.toLong()
     }
 }
+
+internal expect fun decodeUtf16(bytes: ByteArray, start: Int, chars: Int): String?
