@@ -111,17 +111,43 @@ class BulkInflationTest {
     @Test fun insufficientQuotaOrBusyWorkspaceFallsBackBeforeReading() = runTest {
         val source = Input()
         val out = ByteArray(length)
-        val budget = ReadBudget(0, length.toLong())
         val backend = DeflateBackendV1 { _, _, _, _, _ -> fail() }
-        suspend fun attempt() = InflateWorkspace().use {
+        suspend fun attempt(budget: ReadBudget) = InflateWorkspace().use {
             it.tryInflate(source, 3, 16, out, length, Int.MAX_VALUE, budget, { _, _ -> fail() }) { backend }
         }
-        assertNull(attempt())
-        assertEquals(length.toLong(), budget.outputLeft)
+        val tight = ReadBudget(0, length.toLong())
+        assertNull(attempt(tight))
+        assertEquals(length.toLong(), tight.outputLeft)
+        // Leave enough quota so this attempt actually reaches the lock.
+        val budget = ReadBudget(0, length + 1L)
         budget.bulk.lock()
-        assertNull(attempt())
+        assertNull(attempt(budget))
         assertTrue(budget.bulk.isLocked)
         budget.bulk.unlock()
+        assertEquals(length + 1L, budget.outputLeft)
+        assertEquals(0, source.reads)
+    }
+
+    @Test fun declinedAllocationReleasesTheLeaseAndKeepsTheQuota() = runTest {
+        val source = Input()
+        val budget = ReadBudget(0, length + 1L)
+        val backend = object : DeflateBackendV1 {
+            override fun allocateInput(size: Int): ByteArray? {
+                assertTrue(budget.bulk.isLocked)
+                assertEquals(16, size)
+                return null
+            }
+            override fun inflate(
+                input: ByteArray, count: Int, output: ByteArray, length: Int, cancelled: () -> Boolean,
+            ): Int = fail()
+        }
+        InflateWorkspace().use { workspace ->
+            assertNull(workspace.tryInflate(
+                source, 3, 16, ByteArray(length), length, Int.MAX_VALUE, budget, { _, _ -> fail() },
+            ) { backend })
+            assertFalse(budget.bulk.isLocked)
+        }
+        assertEquals(length + 1L, budget.outputLeft)
         assertEquals(0, source.reads)
     }
 }
