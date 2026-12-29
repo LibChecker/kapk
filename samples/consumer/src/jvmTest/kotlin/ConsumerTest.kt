@@ -21,6 +21,41 @@ private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
 }
 
 class ConsumerTest {
+    @Test fun legacyZipStream() = runTest {
+        val output = ByteArrayOutputStream()
+        val payload = ByteArray(150000) { (it * 11).toByte() }
+        ZipOutputStream(output, Charsets.ISO_8859_1).use { zip ->
+            zip.putNextEntry(ZipEntry("café.txt"))
+            zip.write(payload)
+        }
+        val file = File.createTempFile("kapk-legacy", ".zip")
+        try {
+            file.writeBytes(output.toByteArray())
+            KapkZipFile(file, Charsets.ISO_8859_1).use { zip ->
+                val entry = assertNotNull(zip.getEntry("café.txt"))
+                assertTrue(zip.dataOffset(entry) > 0)
+                zip.getInputStream(entry).use { assertContentEquals(payload, it.readBytes()) }
+            }
+            Apk.open(file, ApkOptions(maxBufferBytes = 32)).use { apk ->
+                val entry = apk.entries().getOrThrow().single()
+                assertEquals("café.txt", entry.nameOrDecode(Charsets.ISO_8859_1))
+                assertEquals(0, firstByte(apk, entry))
+                apk.openInputStream(entry).use { assertContentEquals(payload, it.readBytes()) }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun rawAssetBlock() {
+        val packed = byteArrayOf(0x30, 1, 2, 3)
+        val target = ByteArray(3)
+        Lz4Block.decodeInto(packed, target)
+        val prefix = ByteArray(2)
+        packed.inputStream().readLz4Block(packed.size, target.size, 1, prefix)
+        assertContentEquals(target.copyOfRange(1, 3), prefix)
+    }
+
     @Test fun borrowedStringPool() = runTest {
         val data = annotatedDex()
         val source = object : RandomAccessSource {

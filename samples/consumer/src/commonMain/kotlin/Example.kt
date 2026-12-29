@@ -53,3 +53,8 @@ suspend fun libraries(bytes: ByteArray): ParseResult<List<NativeLibrary>> {
     val device = DeviceSpec(35, listOf("arm64-v8a"), 420, listOf("fr-CA"))
     return Apk.withSet(bytes, device) { set -> set.nativeLibraries() }
 }
+
+suspend fun firstByte(apk: ApkArchive, entry: ApkEntry): Int? = apk.withEntryReader(entry) { reader ->
+    val byte = ByteArray(1)
+    if (reader.read(byte) == -1) null else byte[0].toInt() and 255
+}

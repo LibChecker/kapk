@@ -304,6 +304,85 @@ and `readEntryTo` accept a name or an entry. A stream can deliver bytes
 before failure. Only a complete read confirms the size and CRC. Exceptions
 from your predicate or sink propagate to the caller.
 
+### Pull bytes from a ZIP entry
+
+These APIs are available in the source checkout after 0.1.0.
+
+Use `withEntryReader` for sequential reads of stored or DEFLATE entries.
+The reader belongs to the block. Each read may return fewer bytes than
+requested. Returning early releases the reader without draining the entry.
+If a suspended read is cancelled, discard the reader and start a new one.
+
+```kotlin
+val first = apk.withEntryReader(entry) { reader ->
+    val byte = ByteArray(1)
+    if (reader.read(byte) == -1) null else byte[0].toInt() and 255
+}
+```
+
+Only reaching `-1` confirms the size and CRC. A read can throw
+`ApkException` after delivering earlier bytes. Each reader has its own
+cursor and shares the archive's budgets. Inflation reserves the compressed
+range up front and charges each decoded block, even for a short read.
+Custom `RandomAccessSource` inputs still buffer the compressed range.
+
+On JVM and Android, `apk.openInputStream(entry)` returns a blocking
+`java.io.InputStream`. Use it on a worker thread and close each stream
+before closing the archive. Read failures surface as `IOException`.
+
+```kotlin
+val magic = apk.openInputStream(entry).use { input ->
+    java.io.DataInputStream(input).readInt()
+}
+```
+
+For legacy ZIP names, `entry.nameOrElse { raw -> ... }` calls your decoder
+only when the Unicode path and UTF-8 decoding did not yield a name.
+On JVM and Android use `entry.nameOrDecode(Charsets.ISO_8859_1)` when
+that encoding is known. This leaves strict lookup unchanged. To match
+legacy names, filter with `findEntries` and read by entry object. Multiple
+entries may decode to the same string.
+
+For blocking JVM and Android code, `KapkZipFile` opens a file and builds
+its index. It lists `java.util.zip.ZipEntry` objects in directory order.
+Named lookup takes the first match, including after fallback decoding.
+The default fallback replaces malformed UTF-8. Keep strict `ApkArchive`
+lookup for critical entries that must be unique.
+
+```kotlin
+KapkZipFile(file, fallback = Charsets.ISO_8859_1).use { zip ->
+    for (entry in zip.entries()) {
+        if (entry.name.endsWith(".so")) println(zip.dataOffset(entry))
+    }
+    zip.getEntry("assets/version")?.let { entry ->
+        zip.getInputStream(entry).use { input -> println(input.read()) }
+    }
+}
+```
+
+Close streams before the file. Skipping bytes consumes them sequentially.
+For large imports, pass `options = ApkOptions(inputBytes = ..., outputBytes = ...)`
+with limits for the entire session, including directory and repeated reads.
+The default budgets are 512 MiB of input and 256 MiB of inflated output.
+The adapter exposes names, sizes, CRC and stored/DEFLATE methods.
+It does not reproduce timestamps, comments or extra fields.
+
+### Read raw LZ4 blocks
+
+For independent blocks inside assets, use `Lz4Block.decodeInto(packed, target)`
+with an exactly sized output array. On JVM and Android, a stream can copy
+only the requested decoded range while validating the whole block.
+
+```kotlin
+input.readLz4Block(packedSize, decodedSize, skip, target, offset, count)
+```
+
+Validate both sizes against your asset limits first. The stream stays open.
+A successful call consumes exactly `packedSize` bytes and retains at most
+64 KiB of history and 8 KiB of input. Discard the output on failure.
+Invalid block data raises `IllegalArgumentException`. This decoder accepts
+raw blocks without a dictionary, frame header or embedded size prefix.
+
 ## Resolve resources
 
 Use `applicationLabel` for a literal or a resource reference. The same

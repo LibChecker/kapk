@@ -26,6 +26,9 @@ class ApkEntry internal constructor(
     /** Returns a defensive copy of the central directory name. */
     fun rawName(): ByteArray = originalName?.copyOf() ?: checkNotNull(name).encodeToByteArray()
 
+    /** An explicit fallback for display or compatibility. Never changes lookup or entry identity. */
+    fun nameOrElse(decode: (ByteArray) -> String): String = name ?: decode(rawName())
+
     internal fun matches(bytes: ByteArray): Boolean {
         if (originalName != null) return originalName.contentEquals(bytes)
         val ascii = checkNotNull(name)
