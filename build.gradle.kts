@@ -5,9 +5,31 @@ import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 plugins {
     kotlin("multiplatform") version "2.5.0"
     id("com.android.kotlin.multiplatform.library") version "9.5.3"
+    `maven-publish`
 }
 
 group = "io.github.libchecker"
+
+publishing {
+    repositories {
+        maven {
+            name = "githubPackages"
+            url = uri("https://maven.pkg.github.com/libchecker/kapk")
+            credentials(PasswordCredentials::class)
+        }
+    }
+    publications.withType<MavenPublication>().configureEach {
+        pom {
+            name.set("kapk")
+            description.set("A read-only APK parser for Kotlin Multiplatform")
+            url.set("https://github.com/LibChecker/kapk")
+            scm {
+                url.set("https://github.com/LibChecker/kapk")
+                connection.set("scm:git:https://github.com/LibChecker/kapk.git")
+            }
+        }
+    }
+}
 
 val marketBenchmark = providers.gradleProperty("kapk.marketBenchmark").orNull
 
