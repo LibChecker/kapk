@@ -2,6 +2,7 @@ package io.github.libchecker.kapk.dex
 
 import io.github.libchecker.kapk.DexAnnotation
 import io.github.libchecker.kapk.DexClassHit
+import io.github.libchecker.kapk.DexClassProgress
 import io.github.libchecker.kapk.DexReferenceKind
 import io.github.libchecker.kapk.DexScanQuery
 import io.github.libchecker.kapk.DexScanResult
@@ -9,6 +10,7 @@ import io.github.libchecker.kapk.DexUse
 import io.github.libchecker.kapk.DexVisit
 import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.binary.checkedInt
+import io.github.libchecker.kapk.userCallback
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -22,6 +24,7 @@ internal class DexScanner(
     private val hits = mutableMapOf<String, DexClassHit>()
     private val pending = mutableListOf<Candidate>()
     private var ownerIndex = -1
+    private var validatedOwner = false
     private var classIndex = -1
     private var descriptor: String? = null
     private var eligibleGroups = 0
@@ -30,11 +33,17 @@ internal class DexScanner(
     private var stringIds: IntArray? = null
     private var methodIds: IntArray? = null
 
-    suspend fun scan(): DexScanResult {
+    suspend fun scan(
+        resolveAtUse: Boolean,
+        checkCancelled: (() -> Unit)?,
+        onClass: DexClassProgress?,
+    ): DexScanResult {
+        if (checkCancelled != null) userCallback { checkCancelled() }
         val strings = poolMatches()
         val annotations = mutableListOf<DexAnnotation>()
+        val emit: (DexAnnotation) -> Unit = { annotations.add(it) }
         val candidates = try {
-            Candidates(dex).compile(query)
+            Candidates(dex).compile(query, resolveAtUse)
         } catch (e: Exception) {
             walker.record("query preparation", e)
             emptyList()
@@ -49,46 +58,59 @@ internal class DexScanner(
         if (indexed) {
             visitIndex(checkNotNull(index), candidates)
         } else if (reader != null || candidates.isNotEmpty()) {
-            val projection = ClassProjection.create(dex, query.annotations, candidates, currentCoroutineContext())
+            val context = currentCoroutineContext()
+            val projection = ClassProjection.create(dex, query.annotations, candidates, context)
+            val prefixOnly = projection?.checksPrefix == true && candidates.all { it.filter.ownerPrefix != null }
+            val cursor = InstructionCursor(dex)
             walker.walk({ type, ordinal, definition ->
+                if (checkCancelled != null && ordinal % 64 == 0) userCallback { checkCancelled() }
+                if (onClass != null) userCallback { onClass.onClass(ordinal, dex.header.classes) }
                 if (reader != null) {
                     try {
                         if (projection != null) {
-                            projection.annotations(type, definition, query.annotations.elements, annotations)
-                        } else reader.visitClass(definition) { annotations.add(it) }
+                            projection.annotations(type, definition, query.annotations.elements, emit)
+                        } else reader.visitClass(definition, emit)
                     } catch (e: Exception) {
                         walker.record("class $ordinal annotations", e)
                     }
                 }
-                if (hits.size < eligibleGroups && projection?.acceptsOwner(type) == false) {
+                if (hits.size < eligibleGroups && prefixOnly && !projection.acceptsOwner(type)) {
                     pending.clear()
                     return@walk false
                 }
                 if (hits.size < eligibleGroups) {
-                    beginClass(type, ordinal, candidates, projection?.checksPrefix == true)
+                    beginClass(type, ordinal, candidates, projection)
                 } else pending.clear()
                 if (reader == null && finished()) walker.stop()
                 pending.isNotEmpty()
             }) { method ->
-                val code = method.code(dex) ?: return@walk DexVisit.CONTINUE
-                method.checkOwner(dex)
-                decodeInstructions(dex, code) { pc, _, _, kind, id, proto ->
-                    walker.instructions++
-                    if (kind == DexReferenceKind.STRING && wantStrings || kind == DexReferenceKind.METHOD && wantMethods) {
-                        walker.operand(method.index, pc) {
-                            dex.checkOperand(kind, id, proto)
-                            if (relevant(kind, id)) accept(method.index, pc, kind, id)
-                        }
+                method.readCode()
+                if (method.units == 0) return@walk DexVisit.CONTINUE
+                method.checkOwner()
+                cursor.reset(method)
+                while (cursor.more(method)) {
+                    if (!cursor.hasWindow(method)) cursor.fill(method)
+                    val target = cursor.nextReference(method, walker, context, checkCancelled, wantStrings, wantMethods, stringIds, methodIds)
+                    if (target >= 0L) {
+                        cursor.checkTarget(target)
+                        walker.instructions++
+                        continue
                     }
-                    when {
-                        pending.isNotEmpty() -> DexVisit.CONTINUE
-                        reader == null && finished() -> DexVisit.STOP
-                        else -> DexVisit.SKIP_CLASS
+                    if (target == -2L) continue
+                    val kind = checkNotNull(cursor.kind)
+                    walker.operand(method.index, cursor.position) {
+                        dex.checkOperand(kind, cursor.id, cursor.proto)
+                        if (relevant(kind, cursor.id)) accept(method.index, cursor.position, kind, cursor.id)
+                    }
+                    if (pending.isEmpty()) {
+                        return@walk if (reader == null && finished()) DexVisit.STOP else DexVisit.SKIP_CLASS
                     }
                 }
+                DexVisit.CONTINUE
             }
         }
         currentCoroutineContext().ensureActive()
+        if (checkCancelled != null) userCallback { checkCancelled() }
         return DexScanResult(hits, strings, annotations, walker.summary(), indexed)
     }
 
@@ -129,24 +151,37 @@ internal class DexScanner(
 
     private fun finished() = hits.size == eligibleGroups && pending.isEmpty()
 
-    private suspend fun owner(): String = descriptor ?: dex.type(ownerIndex).also { descriptor = it }
+    private suspend fun owner(): String {
+        descriptor?.let { return it }
+        val value = if (validatedOwner) dex.materializeOwner(ownerIndex) else dex.type(ownerIndex)
+        descriptor = value
+        return value
+    }
 
     private suspend fun beginClass(
         type: Int,
         ordinal: Int,
         candidates: List<Candidate>,
-        checkedPrefix: Boolean = false,
+        projection: ClassProjection? = null,
     ) {
         ownerIndex = type
         classIndex = ordinal
-        descriptor = if (checkedPrefix) dex.materializeOwner(type) else null
+        descriptor = null
+        validatedOwner = false
         pending.clear()
         for (candidate in candidates) {
             if (candidate.group in hits) continue
             val filter = candidate.filter
             if (candidate.ownerId != null && candidate.ownerId != type) continue
             if (candidate.ownerId == null && filter.owner != null && filter.owner != owner()) continue
-            if (!checkedPrefix && filter.ownerPrefix != null && !owner().startsWith(filter.ownerPrefix)) continue
+            if (filter.ownerPrefix != null) {
+                // A failed prefix only excludes this candidate. Other groups can still use this class.
+                if (projection?.checksPrefix == true) {
+                    val matched = projection.acceptsOwner(type)
+                    validatedOwner = true
+                    if (!matched) continue
+                } else if (!owner().startsWith(filter.ownerPrefix)) continue
+            }
             candidate.stringUse = null
             candidate.methodUse = null
             if (candidate.classOnly) hit(candidate) else pending += candidate

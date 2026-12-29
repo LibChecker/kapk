@@ -3,6 +3,7 @@ package io.github.libchecker.kapk.dex
 import io.github.libchecker.kapk.DexAnnotation
 import io.github.libchecker.kapk.DexAnnotationQuery
 import io.github.libchecker.kapk.DexAnnotationSite
+import io.github.libchecker.kapk.DexClassProgress
 import io.github.libchecker.kapk.DexReferenceKind
 import io.github.libchecker.kapk.DexValue
 import io.github.libchecker.kapk.DexVisibility
@@ -11,6 +12,7 @@ import io.github.libchecker.kapk.binary.checkedInt
 import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
+import io.github.libchecker.kapk.userCallback
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -29,23 +31,31 @@ internal class AnnotationReader(private val dex: DexAccess, private val query: D
     private val input = dex.file.input
     private val skip = if (query.elements != null) (input as? MemoryInput)?.cursor() else null
 
-    suspend fun visit(emit: (DexAnnotation) -> Unit) {
+    suspend fun visit(onClass: DexClassProgress? = null, emit: (DexAnnotation) -> Unit) {
         if (query.sites.isEmpty() || query.types?.isEmpty() == true) return
         val context = currentCoroutineContext()
+        val projection = ClassProjection.create(dex, query, emptyList(), context)
+        val memory = (input as? MemoryInput)?.cursor()
         for (i in 0 until dex.header.classes) {
             if (i % 128 == 0) context.ensureActive()
             dex.charge()
-            visitClass(dex.classDef(i), emit)
+            if (onClass != null) userCallback { onClass.onClass(i, dex.header.classes) }
+            val definition = memory?.windowAt(dex.file.classes.at(i).checkedInt(), 32) ?: dex.classDef(i)
+            if (projection == null) {
+                visitClass(definition, emit)
+            } else {
+                projection.annotations(definition.readU32Le().checkedInt(), definition, query.elements, emit)
+            }
         }
+        context.ensureActive()
     }
 
     suspend fun visitClass(definition: BinaryReader, emit: (DexAnnotation) -> Unit) {
         val context = currentCoroutineContext()
-        definition.seek(20)
-        val directory = definition.readU32Le()
+        val ownerId = definition.u32At(0).checkedInt()
+        val directory = definition.u32At(20)
         if (directory == 0L) return
-        definition.seek(0)
-        val owner = dex.type(definition.readU32Le().checkedInt())
+        val owner = dex.type(ownerId)
         if (query.owners != null && owner !in query.owners) return
         dex.data(directory, 16, 4)
         val header = input.read(directory, 16)
@@ -149,7 +159,7 @@ internal class EncodedValues(
             val selected = name != null && (names == null || name in names)
             if (!selected && skip != null) {
                 skip.seek(cursor.position.checkedInt())
-                skipValue(skip, depth, context)
+                dex.skipValue(skip, depth, context)
                 cursor.advanceTo(skip.position)
             } else {
                 val value = value(depth, selected)
@@ -157,50 +167,6 @@ internal class EncodedValues(
             }
         }
         return result
-    }
-
-    private fun valueWidth(kind: Int) = when (kind) {
-        0 -> 1
-        2, 3 -> 2
-        4, 0x10, in 0x15..0x1b -> 4
-        6, 0x11 -> 8
-        else -> throw IllegalArgumentException("Invalid DEX encoded value type $kind")
-    }
-
-    // Keep the same validation and work limits when skipping a subtree in resident input.
-    private fun skipValue(reader: BinaryReader, depth: Int, context: CoroutineContext) {
-        if (depth > dex.limits.maxValueDepth) throw BudgetExceeded(Limit.DEPTH)
-        dex.charge()
-        val h = reader.readU8()
-        val kind = h and 31
-        val arg = h ushr 5
-        when (kind) {
-            0x1f -> require(arg <= 1)
-            0x1e -> require(arg == 0)
-            0x1c, 0x1d -> {
-                require(arg == 0)
-                if (kind == 0x1d) dex.file.types.at(reader.uleb())
-                val count = reader.uleb()
-                if (kind == 0x1d) require(count <= dex.header.strings)
-                else require(count <= reader.remaining)
-                dex.charge(count)
-                var previous = -1
-                repeat(count) {
-                    if (it % 128 == 0) context.ensureActive()
-                    if (kind == 0x1d) {
-                        val key = reader.uleb()
-                        require(key > previous)
-                        dex.file.strings.at(key)
-                        previous = key
-                    }
-                    skipValue(reader, depth + 1, context)
-                }
-            }
-            else -> {
-                require(arg < valueWidth(kind))
-                reader.skip(arg + 1)
-            }
-        }
     }
 
     /** Skipped values still consume their encoded widths and the same nesting/work budgets. */
@@ -254,14 +220,75 @@ internal class EncodedValues(
     }
 
     private suspend fun reference(kind: Int, index: Int): DexValue.Reference {
-        val target = when (kind) {
-            0x15 -> DexReferenceKind.PROTOTYPE.also { dex.file.protos.at(index) }
-            0x16 -> DexReferenceKind.METHOD_HANDLE.also { require(index < dex.mapCount(8, 8)) }
-            0x19 -> DexReferenceKind.FIELD.also { dex.file.fields.at(index) }
-            0x1a -> DexReferenceKind.METHOD.also { dex.file.methods.at(index) }
-            0x1b -> DexReferenceKind.ENUM.also { dex.file.fields.at(index) }
-            else -> throw IllegalArgumentException("Invalid DEX reference type")
-        }
+        val target = dex.referenceKind(kind, index)
+        if (target == DexReferenceKind.METHOD_HANDLE) require(index < dex.mapCount(8, 8))
         return DexValue.Reference(target, index)
+    }
+}
+
+// Method handles live in the optional map. Callers check that bound when a handle is encountered.
+internal fun DexAccess.referenceKind(kind: Int, index: Int) = when (kind) {
+    0x15 -> DexReferenceKind.PROTOTYPE.also { file.protos.at(index) }
+    0x16 -> DexReferenceKind.METHOD_HANDLE
+    0x19 -> DexReferenceKind.FIELD.also { file.fields.at(index) }
+    0x1a -> DexReferenceKind.METHOD.also { file.methods.at(index) }
+    0x1b -> DexReferenceKind.ENUM.also { file.fields.at(index) }
+    else -> throw IllegalArgumentException("Invalid DEX reference type")
+}
+
+internal fun valueWidth(kind: Int) = when (kind) {
+    0 -> 1
+    2, 3 -> 2
+    4, 0x10, in 0x15..0x1b -> 4
+    6, 0x11 -> 8
+    else -> throw IllegalArgumentException("Invalid DEX encoded value type $kind")
+}
+
+// Keep the same validation and work limits when skipping a subtree in resident input.
+internal fun DexAccess.skipValue(
+    reader: BinaryReader,
+    depth: Int,
+    context: CoroutineContext,
+    validate: ((kind: Int, index: Int) -> Unit)? = null,
+) {
+    if (depth > limits.maxValueDepth) throw BudgetExceeded(Limit.DEPTH)
+    charge()
+    val h = reader.readU8()
+    val kind = h and 31
+    val arg = h ushr 5
+    when (kind) {
+        0x1f -> require(arg <= 1)
+        0x1e -> require(arg == 0)
+        0x1c, 0x1d -> {
+            require(arg == 0)
+            val type = if (kind == 0x1d) reader.uleb().also { file.types.at(it) } else null
+            val count = reader.uleb()
+            if (kind == 0x1d) require(count <= header.strings)
+            else require(count <= reader.remaining)
+            charge(count)
+            var previous = -1
+            repeat(count) {
+                if (it % 128 == 0) context.ensureActive()
+                if (kind == 0x1d) {
+                    val key = reader.uleb()
+                    require(key > previous)
+                    file.strings.at(key)
+                    validate?.invoke(0x17, key)
+                    previous = key
+                }
+                skipValue(reader, depth + 1, context, validate)
+            }
+            if (type != null) validate?.invoke(0x18, type)
+        }
+        else -> {
+            require(arg < valueWidth(kind))
+            if (validate == null || kind !in 0x15..0x1b) {
+                reader.skip(arg + 1)
+            } else {
+                var index = 0L
+                for (i in 0..arg) index = index or (reader.readU8().toLong() shl (8 * i))
+                validate(kind, index.checkedInt())
+            }
+        }
     }
 }

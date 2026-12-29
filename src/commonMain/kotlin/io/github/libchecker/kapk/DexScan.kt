@@ -61,8 +61,29 @@ data class DexScanResult(
     val usedCallerIndex: Boolean,
 )
 
+/** Class positions are local to one logical DEX. The first ordinal is zero. */
+fun interface DexClassProgress {
+    fun onClass(ordinal: Int, total: Int)
+}
+
 /** Only actual instruction operands can satisfy a class filter. Pool hits are reported separately. */
 @Throws(Exception::class)
-suspend fun DexView.scan(query: DexScanQuery): ParseResult<DexScanResult> = parse { issues ->
-    DexScanner(access(), query, issues).scan()
+suspend fun DexView.scan(query: DexScanQuery): ParseResult<DexScanResult> =
+    scan(query, resolveAtUse = false)
+
+/**
+ * [resolveAtUse] skips sorted ID prefilters and the caller index for class filters. Use it
+ * when IDs may be duplicated or out of order. Separate string-pool projections still need
+ * sorted strings. [onClass] receives the zero-based ordinal and total before each class
+ * actually examined. Index hits, rejected queries and early stops may skip classes.
+ * [checkCancelled] lets synchronous callers interrupt instruction scans between class callbacks.
+ */
+@Throws(Exception::class)
+suspend fun DexView.scan(
+    query: DexScanQuery,
+    resolveAtUse: Boolean = false,
+    checkCancelled: (() -> Unit)? = null,
+    onClass: DexClassProgress? = null,
+): ParseResult<DexScanResult> = parse { issues ->
+    DexScanner(access(), query, issues).scan(resolveAtUse, checkCancelled, onClass)
 }

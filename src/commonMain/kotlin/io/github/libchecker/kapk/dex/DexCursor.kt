@@ -1,5 +1,6 @@
 package io.github.libchecker.kapk.dex
 
+import io.github.libchecker.kapk.binary.MemoryInput
 import io.github.libchecker.kapk.binary.checkedInt
 import io.github.libchecker.kapk.io.BinaryReader
 import kotlinx.coroutines.currentCoroutineContext
@@ -7,13 +8,21 @@ import kotlinx.coroutines.ensureActive
 
 /** Sequential cursor for variable-width DEX data. Refills cannot escape the physical file. */
 internal class DexCursor(private val dex: DexAccess, start: Long) {
-    var buffer = BinaryReader(byteArrayOf())
+    var buffer: BinaryReader
         private set
     private var next = start
     val position get() = next - buffer.remaining
 
     init {
         dex.data(start, 1)
+        val input = dex.file.input
+        if (input is MemoryInput) {
+            buffer = input.cursor()
+            buffer.seek(start.checkedInt())
+            next = dex.file.size
+        } else {
+            buffer = BinaryReader(byteArrayOf())
+        }
     }
 
     internal suspend fun refill() {
@@ -41,11 +50,8 @@ internal class DexCursor(private val dex: DexAccess, start: Long) {
         return buffer.readU8()
     }
 
-    // Avoid a suspended call for each byte of every field and method delta.
-    suspend inline fun unsigned(): Long {
+    suspend fun index(): Int {
         if (buffer.remaining < 5) refill()
-        return buffer.unsignedLeb()
+        return buffer.uleb()
     }
-
-    suspend fun index(): Int = unsigned().checkedInt()
 }

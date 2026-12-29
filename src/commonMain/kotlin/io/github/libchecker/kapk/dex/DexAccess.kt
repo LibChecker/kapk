@@ -7,6 +7,7 @@ import io.github.libchecker.kapk.DexLimits
 import io.github.libchecker.kapk.DexMethod
 import io.github.libchecker.kapk.DexQuery
 import io.github.libchecker.kapk.binary.checkedInt
+import io.github.libchecker.kapk.binary.DexPageInput
 import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
@@ -34,16 +35,27 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
 
     private val mapCounts = mutableMapOf<Int, Int>()
 
-    suspend fun mapCount(type: Int, width: Int): Int {
+    suspend fun mapCount(type: Int, width: Int): Int =
+        readMapCount(type, width, currentCoroutineContext()) { at, size -> input.read(at, size) }
+
+    fun mapCount(type: Int, width: Int, bytes: BinaryReader, context: CoroutineContext): Int =
+        readMapCount(type, width, context) { at, size -> bytes.windowAt(at.checkedInt(), size) }
+
+    private inline fun readMapCount(
+        type: Int,
+        width: Int,
+        context: CoroutineContext,
+        read: (offset: Long, count: Int) -> BinaryReader,
+    ): Int {
         mapCounts[type]?.let { return it }
         val map = file.mapOffset
         data(map, 4, 4)
-        val count = input.read(map, 4).readU32Le().checkedInt()
+        val count = read(map, 4).readU32Le().checkedInt()
         data(map + 4, 12L * count)
         charge(count)
         repeat(count) { i ->
-            if (i % 256 == 0) currentCoroutineContext().ensureActive()
-            val item = input.read(map + 4 + 12L * i, 12)
+            if (i % 256 == 0) context.ensureActive()
+            val item = read(map + 4 + 12L * i, 12)
             if (item.readU16Le() != type) return@repeat
             item.skip(2)
             val size = item.readU32Le().checkedInt()
@@ -194,12 +206,16 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
             if (count > charsLeft || count > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
             charsLeft -= count
         }
-        val length = name?.length ?: 0
-        var match = if (exact) count == length else count >= length
-        for (i in 0 until count) {
-            if (i % 4096 == 0) context.ensureActive()
-            val c = bytes.mutfChar()
-            if (name != null && i < length && c != name[i]) match = false
+        context.ensureActive()
+        val match = bytes.matchesAscii(count, name, exact) ?: run {
+            val length = name?.length ?: 0
+            var matches = if (exact) count == length else count >= length
+            for (i in 0 until count) {
+                if (i % 4096 == 0) context.ensureActive()
+                val c = bytes.mutfChar()
+                if (name != null && i < length && c != name[i]) matches = false
+            }
+            matches
         }
         require(bytes.readU8() == 0) { "Unterminated DEX string" }
         if (count <= 256) {
@@ -218,6 +234,25 @@ internal class DexAccess(val file: DexReader, val header: DexHeader, val limits:
     }
 
     suspend fun type(index: Int) = text(input.read(file.types.at(index), 4).readU32Le().checkedInt())
+
+    suspend fun descriptor(input: DexPageInput, ordinal: Int): String {
+        val owner = input.cursor(0, file.classes.at(ordinal), 4).readU32Le().checkedInt()
+        val id = input.cursor(1, file.types.at(owner), 4).readU32Le().checkedInt()
+        val slot = id and (cache.size - 1)
+        if (indices[slot] == id) return cache[slot] ?: text(id)
+        val offset = input.cursor(2, file.strings.at(id), 4).readU32Le()
+        data(offset, 2)
+        val bytes = input.cursor(3, offset, minOf(5L, file.size - offset).toInt())
+        val count = bytes.uleb()
+        if (count >= bytes.remaining || count > 256) return text(id)
+        if (count > charsLeft || count > limits.maxStringLength) throw BudgetExceeded(Limit.STRINGS)
+        val result = bytes.readAscii(count) ?: return text(id)
+        charsLeft -= count
+        require(bytes.readU8() == 0) { "Unterminated DEX string" }
+        cache[slot] = result
+        indices[slot] = id
+        return result
+    }
 
     suspend fun classDef(index: Int): BinaryReader = input.read(file.classes.at(index), 32)
 

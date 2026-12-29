@@ -8,7 +8,8 @@ class ApkEntry internal constructor(
     internal val owner: Any,
     val ordinal: Int,
     val name: String?,
-    private val originalName: ByteArray,
+    // Reconstruct only ordinary ASCII names. Retain undecodable or overridden bytes exactly.
+    private val originalName: ByteArray?,
     val flags: Int,
     val method: Int,
     val crc32: Long,
@@ -17,14 +18,19 @@ class ApkEntry internal constructor(
     val localHeaderOffset: Long,
     internal val wideDescriptor: Boolean,
 ) {
-    internal val rawLength get() = originalName.size
+    internal val rawLength get() = originalName?.size ?: checkNotNull(name).length
     val isStored: Boolean get() = method == 0
     val isDeflated: Boolean get() = method == 8
     val isDirectory: Boolean get() = name?.endsWith('/') == true
 
     /** Returns a defensive copy of the central directory name. */
-    fun rawName(): ByteArray = originalName.copyOf()
-    internal fun matches(bytes: ByteArray) = originalName.contentEquals(bytes)
+    fun rawName(): ByteArray = originalName?.copyOf() ?: checkNotNull(name).encodeToByteArray()
+
+    internal fun matches(bytes: ByteArray): Boolean {
+        if (originalName != null) return originalName.contentEquals(bytes)
+        val ascii = checkNotNull(name)
+        return ascii.length == bytes.size && bytes.indices.all { bytes[it].toInt() == ascii[it].code }
+    }
 }
 
 internal suspend fun ApkArchive.matchingEntries(

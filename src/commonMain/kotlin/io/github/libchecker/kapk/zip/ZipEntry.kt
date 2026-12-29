@@ -140,8 +140,9 @@ internal suspend fun ZipDirectory.scan(
             cursor += length
             return@repeat
         }
-        val raw = fields.readBytes(nameLength)
-        val name = extra.name(raw, flags)
+        val ascii = if (extra.mayRename(flags)) null else fields.readAscii(nameLength)
+        val raw = if (ascii == null) fields.readBytes(nameLength) else null
+        val name = ascii ?: extra.name(checkNotNull(raw), flags)
         if (name != null && name.length > nameLength) {
             namesLeft -= name.length - nameLength
             if (namesLeft < 0) throw BudgetExceeded(Limit.NAMES)

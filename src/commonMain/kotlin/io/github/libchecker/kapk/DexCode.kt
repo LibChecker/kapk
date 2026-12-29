@@ -70,7 +70,7 @@ suspend fun DexView.declaredMethods(owners: Set<String>? = null): ParseResult<Li
     codeResult { dex, walker ->
         val methods = mutableListOf<DexDeclaredMethod>()
         walker.walk({ owner, _, _ -> owners == null || dex.type(owner) in owners }) { method ->
-            methods += method.resolve(dex)
+            methods += method.resolve()
             DexVisit.CONTINUE
         }
         methods
@@ -85,11 +85,11 @@ suspend fun DexView.visitInstructions(
     walker.walk({ owner, _, _ -> query.owners == null || dex.type(owner) in query.owners }) { method ->
         if (query.methodIds?.contains(method.index) == false) return@walk DexVisit.CONTINUE
         if (method.offset == 0L) {
-            method.code(dex)
+            method.readCode()
             return@walk DexVisit.CONTINUE
         }
-        val caller = method.resolve(dex)
-        decodeInstructions(dex, checkNotNull(caller.code)) { position, opcode, width, kind, id, proto ->
+        val caller = method.resolve()
+        decodeInstructions(dex, method) { position, opcode, width, kind, id, proto ->
             walker.instructions++
             if (query.references != null && (kind == null || kind !in query.references)) {
                 return@decodeInstructions DexVisit.CONTINUE
@@ -142,9 +142,10 @@ suspend fun DexView.visitReferenceIds(
 ): ParseResult<DexTraversal> = codeResult { dex, walker ->
     walker.walk({ owner, _, _ -> query.owners == null || dex.type(owner) in query.owners }) { method ->
         if (query.methodIds?.contains(method.index) == false) return@walk DexVisit.CONTINUE
-        val code = method.code(dex) ?: return@walk DexVisit.CONTINUE
-        method.checkOwner(dex)
-        decodeInstructions(dex, code) { position, opcode, _, kind, id, proto ->
+        method.readCode()
+        if (method.units == 0) return@walk DexVisit.CONTINUE
+        method.checkOwner()
+        decodeInstructions(dex, method) { position, opcode, _, kind, id, proto ->
             walker.instructions++
             if (kind == null || query.references?.contains(kind) == false) return@decodeInstructions DexVisit.CONTINUE
             walker.operand(method.index, position) { dex.checkOperand(kind, id, proto) }

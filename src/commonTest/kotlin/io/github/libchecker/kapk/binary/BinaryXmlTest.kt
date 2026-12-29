@@ -77,7 +77,7 @@ class BinaryXmlTest {
         assertEquals(0x11, version.value.type)
         assertEquals(42, version.value.integer)
         for (bad in listOf(
-            hex.patch(at, 7, 2), hex.patch(at + 2, 1, 1), hex.patch(at + 3, 3, 1),
+            hex.patch(at, 7, 2), hex.patch(at, 9, 2), hex.patch(at + 2, 1, 1), hex.patch(at + 3, 3, 1),
             hex.patch(at + 3, 1, 1), hex.patch(at + 3, 0x10, 1),
         )) {
             assertFailsWith<IllegalArgumentException> { BinaryXml.visit(bad) {} }
@@ -86,6 +86,33 @@ class BinaryXmlTest {
         assertFailsWith<IllegalArgumentException> { BinaryReader(value).valueBits() }
         for (length in listOf(7, 9)) {
             assertFailsWith<IllegalArgumentException> { BinaryReader(value.copyOf(length)).valueBits(xmlAttribute = true) }
+        }
+    }
+
+    @Test
+    fun skipsPaddingAndUnselectedAttributesWithoutReadingAcrossStrides() = runTest {
+        val xml = fixtureEntry("AndroidManifest.xml")
+        val root = 2176
+        val cursor = BinaryReader(xml)
+        cursor.seek(root + 28)
+        val count = cursor.readU16Le()
+        val first = root + 36
+        val body = (0 until count).fold(byteArrayOf()) { bytes, i ->
+            bytes + xml.copyOfRange(first + i * 20, first + (i + 1) * 20) + u32(0xffffffff)
+        }
+        val padded = (xml.copyOfRange(0, first) + body + xml.copyOfRange(first + count * 20, xml.size))
+            .patch(4, xml.size + 4L * count)
+            .patch(root + 4, cursor.u32At(root + 4) + 4L * count)
+            .patch(root + 26, 24, 2)
+        suspend fun selected(bytes: ByteArray): List<XmlEvent> = buildList {
+            BinaryXml.visit(bytes, include = { _, _, attr -> attr.local != "versionCode" }) { add(it) }
+        }
+        assertEquals(selected(xml), selected(padded))
+        assertEquals(selected(xml), selected(padded.patch(first + 12, 13, 2)))
+        BinaryXml.visit(padded.patch(first + 12, 12, 2)) {}
+        for (size in listOf(0L, 13L)) {
+            val invalid = padded.patch(first + 12, size, 2)
+            assertFailsWith<IllegalArgumentException> { BinaryXml.visit(invalid) {} }
         }
     }
 
@@ -122,6 +149,29 @@ class BinaryXmlTest {
             assertFailsWith<IllegalArgumentException> { BinaryXml.visit(bad) {} }
         }
         assertFailsWith<BudgetExceeded> { BinaryXml.visit(xml.patch(16, 200000)) {} }
+    }
+
+    @Test
+    fun optionalValidationChecksUnusedStringsAndStyleTerminators() {
+        // Two UTF-8 strings, one style slot and a single-element tree using only index 0.
+        val text = byteArrayOf(1, 1, 97, 0, 1, 1, 98, 0)
+        val style = u32(1) + u32(0) + u32(0) + u32(-1)
+        val pool = u16(1) + u16(28) + u32(64) + u32(2) + u32(1) + u32(256) +
+            u32(40) + u32(48) + u32(0) + u32(4) + u32(0) + text + style
+        val start = u16(0x102) + u16(16) + u32(36) + u32(1) + u32(-1) + u32(-1) + u32(0) +
+            u16(20) + u16(20) + ByteArray(8)
+        val end = u16(0x103) + u16(16) + u32(24) + u32(1) + u32(-1) + u32(-1) + u32(0)
+        val xml = u16(3) + u16(8) + u32(132) + pool + start + end
+        fun valid(input: ByteArray) = BinaryXml.visitElements(input, validateStringPool = true) { null }.isComplete
+        assertTrue(valid(xml))
+        assertTrue(valid(xml.patch(8 + 36, -1)))
+        for (bytes in listOf(
+            xml.patch(8 + 32, 8), xml.patch(8 + 47, 7, 1), xml.patch(8 + 36, 20),
+            xml.patch(8 + 48, 2), xml.patch(8 + 60, 0),
+        )) {
+            assertTrue(BinaryXml.visitElements(bytes) { null }.isComplete)
+            assertTrue(!valid(bytes))
+        }
     }
 
     @Test

@@ -20,12 +20,12 @@ internal class AmbiguousEntry(name: String) : Exception("Duplicate ZIP entry: $n
 
 internal class EntryIndex(
     val entries: List<ApkEntry>,
-    private val byName: Map<String, Int>,
+    private val byName: Map<String, ApkEntry>,
+    private val duplicates: Set<String>,
 ) {
     fun find(name: String): ApkEntry? {
-        val ordinal = byName[name] ?: return null
-        if (ordinal < 0) throw AmbiguousEntry(name)
-        return entries[ordinal]
+        if (name in duplicates) throw AmbiguousEntry(name)
+        return byName[name]
     }
 }
 
@@ -52,6 +52,10 @@ internal class ZipArchive private constructor(
         }
     }
 
+    internal fun requireOwned(entry: ApkEntry) {
+        require(entry.owner === owner) { "Foreign ZIP entry" }
+    }
+
     internal fun clearIndex() {
         complete = null
     }
@@ -60,15 +64,17 @@ internal class ZipArchive private constructor(
         val context = currentCoroutineContext()
         context.ensureActive()
         complete?.let { return it }
-        val names = mutableMapOf<String, Int>()
-        val entries = buildList {
+        val capacity = minOf(directory.count, 4096L).toInt()
+        val names = HashMap<String, ApkEntry>(capacity)
+        val duplicates = mutableSetOf<String>()
+        val entries = buildList(capacity) {
             directory.scan(source, owner, maxNameBytes) { entry ->
                 add(entry)
                 val name = entry.name
-                if (name != null && names.put(name, entry.ordinal) != null) names[name] = -1
+                if (name != null && names.put(name, entry) != null) duplicates.add(name)
             }
         }
-        val index = EntryIndex(entries, names)
+        val index = EntryIndex(entries, names, duplicates)
         context.ensureActive()
         complete = index
         index
@@ -154,7 +160,7 @@ internal class ZipArchive private constructor(
     }
 
     suspend fun dataOffset(entry: ApkEntry, prefetched: BinaryReader? = null): Long {
-        require(entry.owner === owner) { "Foreign ZIP entry" }
+        requireOwned(entry)
         val at = entry.localHeaderOffset
         // A header probe should not prefetch an entire 64 KiB page of the payload.
         val local = source.slice(at, minOf(4096L, directory.offset - at))

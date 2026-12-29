@@ -5,8 +5,7 @@ resolve a resource, inspect a native library, or list DEX declarations
 without installing the APK. A single open archive can serve all of these
 queries with one ZIP32 or ZIP64 index.
 
-[LibChecker](https://github.com/LibChecker/LibChecker) is the first planned
-consumer. The parser runs independently of Android framework services.
+The parser runs independently of Android framework services.
 No artifact has been published.
 
 [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Kotlin examples](samples/consumer/src/commonMain/kotlin/Example.kt)
@@ -43,6 +42,9 @@ fixture bytes and need no APK downloads.
 | Run several queries on one index | `Apk.open(input).use { apk -> ... }` |
 | Read selected splits in one scope | `Apk.withSet(input, device) { set -> ... }` |
 | Decode a binary manifest supplied by another reader | `ApkManifest.read(xml)` |
+| Visit a compiled XML resource of any root type | `BinaryXml.visit(xml) { event -> ... }` |
+| Read root DEX headers without keeping a directory index | `Apk.open(input, ApkOptions(selective = true)).use { it.dexFiles() }` |
+| Visit class definitions without buffering a whole DEX | `apk.visitDexClasses { file, ordinal, descriptor -> ... }` |
 | Inspect DEX instructions and reference IDs | `apk.openDex()` or `Dex.tryOpen(bytes)` |
 
 | Platform | Target | Inputs |
@@ -190,6 +192,39 @@ namespaces but retains framework attribute IDs. Metadata distinguishes an
 explicit `android:resource` ID from an `android:value` reference. A damaged
 optional string can leave its key available in a partial result.
 
+For other compiled XML files, `BinaryXml.visit(bytes)` emits namespace,
+start, text and end events. The root has depth zero. Each attribute
+keeps its namespace, local name, resource ID, raw spelling and typed
+`AndroidValue`. Use `include` to select attributes. The visitor throws
+on invalid input, and earlier callbacks may already have run. Publish
+results only after the visit succeeds if the caller needs a complete tree.
+Use `BinaryXml.visitChecked(xml, XmlName(null, "manifest")) { ... }`
+to require a specific root and receive a `ParseResult`. An invalid
+non-root string can leave a key available in a partial result.
+
+For a synchronous reader that already owns the bytes, use
+`BinaryXml.visitElements`. Return a visitor only for the subtrees whose
+attributes you need. This projection skips text events. Set
+`validateStringPool = true` to check lengths, terminators and style
+bounds even for strings you skip. The optional `checkCancelled`
+callback can interrupt a long traversal. Exceptions from your callbacks
+propagate to the caller.
+
+```kotlin
+var packageName: String? = null
+val result = BinaryXml.visitElements(xml, validateStringPool = true) { root ->
+    require(root == XmlName(null, "manifest"))
+    object : XmlElementVisitor {
+        override fun attribute(attribute: XmlAttribute) {
+            if (attribute.name == XmlName(null, "package")) {
+                packageName = attribute.stringValue
+            }
+        }
+    }
+}
+result.getOrThrow()
+```
+
 ## Inspect ZIP entries
 
 `apk.entries()` builds the shared index in central directory order. Use
@@ -197,6 +232,11 @@ optional string can leave its key available in a partial result.
 entries. With `ApkOptions(selective = true)`, a filter can scan the directory
 without building the index. A null name means decoding failed. `rawName()`
 returns a copy of the original bytes.
+
+Use `ApkOptions(selective = true)` for a one-off call to `dexFiles()`,
+`nativeLibraries()` or `signingInfo()`. Use `overview()` to get all three
+in one pass. For repeated queries, call `entries()` once to build the
+shared index.
 
 `entry(name)` returns a complete null for a missing entry. Both `entry` and
 `containsEntry` report duplicate names as ambiguous. Use the individual
@@ -313,15 +353,57 @@ Neither path extracts files to disk.
   machine, load segments, SONAME, needed libraries, and the GNU build ID.
   Compare `loadAligned16KiB` with the library's separate ZIP alignment.
 
-Both readers use paged access for stored entries. A random-access query
-on a deflated entry needs space for its uncompressed contents. Set
-`ApkOptions.maxBufferBytes` to control that allocation.
+`openDex`, `visitDexClasses` and `elf` read stored entries in pages.
+For annotation queries, `scanDex` can buffer a stored DEX that fits
+`ApkOptions.maxBufferBytes` when the source supports direct reads and
+the input budget permits it. Lower this limit to keep larger stored
+entries paged. A random-access query on a deflated entry needs room
+for the entire uncompressed entry within the same limit.
 
 An archive DEX traversal reuses its output buffer after each borrowed
 view closes. Android and JVM file and byte-array inputs can inflate
 directly into that buffer and use the platform CRC32 implementation.
 Independent `openDex` views keep their own storage. The cumulative
 `outputBytes` limit still counts every decompressed byte.
+
+By default, a session allows 512 MiB of input and 256 MiB of decompressed
+output. The per-entry buffer limit is 64 MiB. A streaming traversal can
+exhaust the output budget even when each entry fits in memory. To raise
+the cumulative limit for a large APK, pass `ApkOptions` when opening it.
+
+```kotlin
+val options = ApkOptions(outputBytes = 512L * 1024 * 1024)
+var count = 0
+val result = Apk.open(bytes, options).use { apk ->
+    apk.visitDexClasses { _, _, descriptor ->
+        if (descriptor.startsWith("Lcom/example/")) count++
+        DexFileVisit.CONTINUE
+    }
+}
+if (result.isComplete) println(count) else println(result.issues)
+```
+
+For a nonstandard entry name or a duplicate selected by ordinal, pass the
+`ApkEntry` from that archive to `dexFiles(entry)`, `visitDexFiles(entry)`
+or `visitDexClasses(entry)`. These calls keep your selection and skip name
+lookup. A physical entry can contain several logical DEX files.
+
+For a caller-owned buffer, `Dex.visitFiles` lends each logical view in
+order. Set `byteCount` to the valid prefix when you reuse a larger array.
+By default, a legacy DEX data section must end at the declared file size.
+Set `allowTrailingData = true` only to inspect a single-header DEX with
+an opaque trailer included in its file size. The reader excludes that
+trailer from every table and operand read.
+
+```kotlin
+val query = DexAnnotationQuery(types = setOf("Lkotlin/Metadata;"), elements = setOf("mv"))
+Dex.visitFiles(buffer, byteCount = length) { view ->
+    view.visitAnnotations(query) { annotation ->
+        println(annotation.owner to annotation.elements["mv"])
+    }.getOrThrow()
+    DexFileVisit.CONTINUE
+}.getOrThrow()
+```
 
 ### Read selected DEX values
 
@@ -338,16 +420,32 @@ Use `Dex.openOrThrow` for the throwing form. Use a separate view for each concur
 
 ```kotlin
 apk.openDex("classes.dex").getOrThrow().use { dex ->
-    val markers = dex.stringsWithPrefix("~~R8", maxChars = 16384).getOrThrow()
-    val versions = dex.annotations(
-        DexAnnotationQuery(types = setOf("Lkotlin/Metadata;"), elements = setOf("mv"))
-    ).getOrThrow()
-    for (annotation in versions) {
-        val mv = annotation.elements["mv"] as? DexValue.ArrayValue ?: continue
-        println(annotation.owner to mv.values)
-    }
+    println(dex.stringsWithPrefix("~~R8", maxChars = 16384).getOrThrow())
+    dex.visitClassIntArrays("Lkotlin/Metadata;", "mv") { owner, version ->
+        println(owner to version.toList())
+    }.getOrThrow()
 }
 ```
+
+`visitClassIntArrays` visits direct `VALUE_INT` elements in order. You can
+keep the returned array. Missing fields and non-array values produce no
+callback. Check the result even if you received some values.
+
+If you already have a `RandomAccessSource` for a raw DEX file, use
+`Dex.openStrings` to look up strings without loading the whole file.
+Keep the source open and unchanged until the view closes. The caller
+owns the source. For DEX 041, pass `headerOffset` to select a logical file.
+
+```kotlin
+Dex.openStrings(source, inputBytes = 64L * 1024).getOrThrow().use { strings ->
+    val id = strings.findString("Lkotlin/Metadata;").getOrThrow()
+    println(id)
+}
+```
+
+`inputBytes` covers the header and each requested range, including failed
+reads. If you already have a `DexView`, use `dex.strings` to share its
+cache and limits. Closing either view closes both.
 
 Prefix queries use the sorted string table. An oversized match is skipped
 without decoding its suffix. A string in the table need not appear in code.
@@ -419,13 +517,27 @@ Each file result includes its split, path, logical header offset and matching
 class. Method and operand IDs are local to that logical DEX. A null
 parameter list matches all overloads. An empty list requires no parameters.
 
+Group-only queries can stop once every group has a match. Adding an
+annotation or string-prefix projection requires visiting every DEX.
+Keep early-exit searches separate when the caller only needs a yes or no.
+
+For progress, `view.scan(plan) { ordinal, total -> ... }` reports the
+zero-based ordinal before each visited class. A prefilter, index or early
+exit can skip classes. If a damaged DEX may have duplicate or unsorted
+IDs, use `view.scan(plan, resolveAtUse = true)` to resolve class filters
+at the operand. Separate pool lookups still assume sorted strings.
+
 - `visitDexFiles` lends one view at a time and closes it after the callback.
-  The default scope covers root multidex names. Use
-  `DexEntryScope.INCLUDING_NESTED` for embedded `classes*.dex` entries.
+  The default scope accepts `classes.dex` and root names numbered from
+  `classes2.dex` without leading zeros. `DexEntryScope.INCLUDING_NESTED`
+  matches a final path segment of `classes`, zero or more digits and
+  `.dex`, including `assets/classes1.dex`. It does not open nested archives.
 - `visitDexClasses` reads class descriptors without retaining the whole DEX.
   Deflated entries use a bounded offset table and emit in descriptor byte
-  order with original class ordinals. Use `visitDexFiles` for random-access
-  layouts such as compressed multi-header DEX 041 containers.
+  order with original class ordinals. Return `DexFileVisit.STOP` to end
+  the traversal early. This skips the remaining output and its CRC check.
+  Use `visitDexFiles` for random-access layouts such as compressed
+  multi-header DEX 041 containers.
 - `DexView.scan` can reuse an optional reverse index. Call
   `prepareCallerIndex(maxBytes)` on that view before repeated reference
   queries. The cap covers primitive array storage. Only complete indexes
@@ -515,18 +627,18 @@ Each operation had 7 warmups and 31 samples.
 
 | APK | Runtime | Identity | Basic | Full | Indexed | Overview |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat 8.0.81 | Pixel 9a | 9.73 / 13.03 | 9.76 / 17.57 | 20.65 / 33.25 | 24.87 / 46.45 | 16.89 / 29.63 |
-| QQ 9.5.0 | Pixel 9a | 9.99 / 15.43 | 9.87 / 19.24 | 15.22 / 34.60 | 33.49 / 75.79 | 20.92 / 48.69 |
-| Douyin 41.7.0 | Pixel 9a | 15.66 / 75.19 | 15.48 / 27.06 | 27.39 / 41.03 | 48.69 / 84.27 | 30.65 / 69.12 |
-| Bilibili 9.24.0 | Pixel 9a | 10.13 / 16.69 | 9.95 / 19.27 | 18.49 / 26.48 | 35.46 / 66.36 | 24.21 / 41.69 |
-| WeChat 8.0.81 | Mac JVM | 6.68 / 7.41 | 6.79 / 7.27 | 16.25 / 17.23 | 11.14 / 12.59 | 8.58 / 9.50 |
-| QQ 9.5.0 | Mac JVM | 5.57 / 6.34 | 5.47 / 6.10 | 12.58 / 13.19 | 14.65 / 19.10 | 9.05 / 12.97 |
-| Douyin 41.7.0 | Mac JVM | 9.22 / 9.78 | 9.11 / 9.56 | 19.82 / 20.80 | 18.87 / 22.43 | 12.35 / 13.56 |
-| Bilibili 9.24.0 | Mac JVM | 5.17 / 5.65 | 5.10 / 5.63 | 11.04 / 11.40 | 11.90 / 14.14 | 7.82 / 8.54 |
+| WeChat 8.0.81 | Pixel 9a | 9.63 / 13.19 | 10.12 / 13.37 | 15.67 / 30.88 | 29.15 / 42.28 | 20.38 / 28.66 |
+| QQ 9.5.0 | Pixel 9a | 9.10 / 13.41 | 9.22 / 16.09 | 10.76 / 15.90 | 33.61 / 51.98 | 20.73 / 28.76 |
+| Douyin 41.7.0 | Pixel 9a | 13.98 / 21.02 | 14.45 / 22.82 | 19.81 / 33.28 | 47.16 / 120.31 | 29.62 / 36.92 |
+| Bilibili 9.24.0 | Pixel 9a | 6.74 / 9.88 | 7.91 / 12.51 | 9.77 / 11.82 | 26.29 / 45.15 | 18.31 / 29.43 |
+| WeChat 8.0.81 | Mac JVM | 1.78 / 1.86 | 1.79 / 1.87 | 2.73 / 5.09 | 5.18 / 5.88 | 3.37 / 5.75 |
+| QQ 9.5.0 | Mac JVM | 1.88 / 2.11 | 1.91 / 2.19 | 2.64 / 3.06 | 9.30 / 11.19 | 5.39 / 5.91 |
+| Douyin 41.7.0 | Mac JVM | 2.80 / 3.03 | 2.77 / 3.47 | 3.90 / 4.47 | 10.35 / 13.02 | 5.94 / 7.67 |
+| Bilibili 9.24.0 | Mac JVM | 1.39 / 1.68 | 1.39 / 1.60 | 1.97 / 3.05 | 6.78 / 8.79 | 3.94 / 4.51 |
 
-On these inputs, `Apk.overview` reduced median time by
-31.7% to 37.5% on the Pixel and 23.0% to 38.2% on the desktop JVM
-compared with the indexed query in the same build.
+Compared with the indexed query in the same build, `Apk.overview` used
+30.1% to 38.3% less time on the Pixel and 34.8% to 42.6% less time
+on the desktop JVM. The ranges cover the four median timings.
 
 ### Overview on Native and web targets
 
@@ -537,10 +649,15 @@ Loading the Blob was outside the timing window.
 
 | APK | macOS arm64 | Chrome JS | Chrome Wasm |
 | --- | ---: | ---: | ---: |
-| WeChat | 69.69 / 73.95 | 85.00 / 89.90 | 90.80 / 98.40 |
-| QQ | 95.18 / 96.39 | 110.10 / 143.20 | 110.00 / 126.80 |
-| Douyin | 123.68 / 124.75 | 153.30 / 187.30 | 146.90 / 164.00 |
-| Bilibili | 67.85 / 68.72 | 88.50 / 92.50 | 91.10 / 100.60 |
+| WeChat | 62.38 / 63.42 | 79.20 / 111.80 | 113.20 / 344.40 |
+| QQ | 91.40 / 103.06 | 98.40 / 113.40 | 198.00 / 408.50 |
+| Douyin | 117.75 / 126.37 | 130.60 / 152.00 | 145.20 / 161.30 |
+| Bilibili | 63.49 / 66.02 | 85.40 / 123.30 | 90.10 / 98.60 |
+
+We ran the browser tests again in reverse APK order. WeChat overview
+P95 fell to 78.0 ms on JS and 91.2 ms on Wasm. QQ Wasm P95 fell to
+108.1 ms. The table retains the first run. The two runs do not establish
+why those samples were slower.
 
 See the [portable comparison](benchmarks/market/README.md#native-and-browser-overviews)
 for the indexed timings and build configurations.
@@ -555,69 +672,70 @@ Each variant had 3 warmups and 21 samples.
 
 | APK | DEX files | Inflated MiB | Pixel serial | Mac serial | Mac two workers |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat | 18 | 183.43 | 0.61 / 0.62 | 0.64 / 0.64 | 0.35 / 0.35 |
-| QQ | 43 | 430.72 | 1.41 / 1.45 | 1.37 / 1.48 | 0.73 / 0.74 |
-| Douyin | 54 | 454.38 | 1.80 / 2.04 | 1.55 / 1.62 | 0.82 / 0.91 |
-| Bilibili | 39 | 322.77 | 1.30 / 1.36 | 1.03 / 1.10 | 0.56 / 0.64 |
+| WeChat | 18 | 183.43 | 0.60 / 0.61 | 0.63 / 0.64 | 0.35 / 0.36 |
+| QQ | 43 | 430.72 | 1.36 / 1.38 | 1.36 / 1.40 | 0.73 / 0.74 |
+| Douyin | 54 | 454.38 | 1.60 / 3.50 | 1.53 / 1.56 | 0.81 / 0.83 |
+| Bilibili | 39 | 322.77 | 1.14 / 1.26 | 1.01 / 1.03 | 0.56 / 0.56 |
 
-The desktop JVM read-ahead path reduced median time by
-45.1% to 47.0% relative to serial reads in the same run. It
-uses a second output buffer. Android uses the serial path.
+Compared with serial reads in the same run, desktop JVM read-ahead used
+44.7% to 47.1% less time across the four median timings. It uses a second
+output buffer. Android uses the serial path.
+
+The Pixel recorded a Douyin P95 of 3.50 s. A separate run on the same
+file and build measured 1.45 s at P50 and 1.47 s at P95.
 
 ### Mixed DEX queries in seconds
 
 This serial query reads Kotlin metadata, examines class prefixes and
-build markers, and checks string and method operands. It traversed
-1,916,310 instructions across the four APKs. Each runtime had 3 warmups
+build markers, and checks string and method operands. A pass over all
+four APKs visited 1,916,310 instructions. Each runtime had 3 warmups
 and 11 samples with a 512 MiB output budget. P95 is the slowest sample.
 
 | APK | Pixel P50 / P95 | Mac JVM P50 / P95 | Pixel allocated MiB | Mac JVM allocated MiB |
 | --- | ---: | ---: | ---: | ---: |
-| WeChat | 1.10 / 1.21 | 0.68 / 0.80 | 138.3 | 116.3 |
-| QQ | 2.97 / 3.16 | 1.62 / 1.70 | 352.1 | 312.2 |
-| Douyin | 2.52 / 2.56 | 1.64 / 1.76 | 210.5 | 169.5 |
-| Bilibili | 1.99 / 2.04 | 1.14 / 1.16 | 157.4 | 126.9 |
+| WeChat | 0.72 / 0.74 | 0.66 / 0.66 | 83.9 | 67.4 |
+| QQ | 1.95 / 1.97 | 1.49 / 1.57 | 264.1 | 188.6 |
+| Douyin | 1.94 / 2.54 | 1.59 / 1.59 | 107.8 | 94.8 |
+| Bilibili | 1.40 / 2.72 | 1.06 / 1.07 | 81.6 | 71.1 |
 
 Allocation is the median cumulative amount per invocation. It can exceed
 the live heap size. See the [mixed results](benchmarks/market/mixed.csv)
 for byte counters and sampled heap growth.
 
+The [reverse-order run](benchmarks/market/repeat.csv) showed variation
+in both directions. Bilibili P95 fell from 2.72 s to 1.24 s, while WeChat
+P95 rose from 0.74 s to 1.09 s. The table shows the first run.
+
 ### DEX header reads and class enumeration
 
-Each cell shows the median **before → after** on the Pixel 9a.
-The three `dexFiles()` columns show fresh and reused archives. The last
-two measure a full `visitDexClasses` traversal after the header change.
-The two changes were measured independently in paired builds.
+These Pixel 9a measurements use the same four APKs. Each cell shows
+**P50 / P95**. Fresh index and Selective each open a new archive.
+Existing index reuses an archive after calling `entries()`. All three
+measure `dexFiles()`.
 
-| APK | Fresh index ms | Selective ms | Existing index ms | All classes s | All classes allocated MiB |
+| APK | Fresh index ms | Selective ms | Existing index ms | All classes s | First 64 classes ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat | 38.98 → 12.03 | 38.66 → 8.04 | 25.37 → 1.78 | 0.93 → 0.67 | 298.8 → 73.3 |
-| QQ | 90.26 → 23.81 | 85.07 → 11.67 | 62.03 → 4.19 | 2.08 → 1.46 | 660.4 → 142.3 |
-| Douyin | 103.14 → 29.00 | 102.05 → 15.67 | 71.23 → 5.13 | 2.22 → 1.60 | 706.3 → 156.8 |
-| Bilibili | 59.48 → 17.64 | 56.97 → 9.21 | 39.02 → 3.23 | 1.68 → 1.20 | 506.0 → 111.7 |
+| WeChat | 16.15 / 25.31 | 10.11 / 13.31 | 2.33 / 3.78 | 0.66 / 0.68 | 32.39 / 37.96 |
+| QQ | 27.34 / 38.48 | 14.03 / 22.84 | 4.71 / 6.34 | 1.50 / 1.52 | 28.34 / 37.38 |
+| Douyin | 26.19 / 32.46 | 15.89 / 18.36 | 5.28 / 5.95 | 1.65 / 1.66 | 29.02 / 33.27 |
+| Bilibili | 17.00 / 24.48 | 8.97 / 12.33 | 3.42 / 8.91 | 1.11 / 1.12 | 43.40 / 44.89 |
 
-Checking the name prefix before the DEX regular expression reduced
-median time by 91.7% to 93.3% with an existing index.
-Selective reads also skip decoding unrelated ZIP names. On Android
-and the desktop JVM, the class visitor requests decompressed blocks
-as needed. Full enumeration took 28.1% to 29.9% less time
-on the Pixel. Median cumulative allocation fell by
-75.5% to 78.5% on the Pixel and
-73.7% to 77.1% on the JVM. A callback can still stop early.
+`visitDexClasses` returned 1,702,942 class descriptors in total. Before
+timing, we hashed each DEX path and header offset once, followed by
+each class ordinal and descriptor in order. The SHA-256 digests matched
+the [earlier traversal](benchmarks/market/comparisons.md#dex-headers-and-class-enumeration).
 
-We measured 21 samples per header path and 9 per full enumeration.
-The gains vary by workload. The Pixel's Bilibili P95 rose from 67.06 to
-73.01 ms when stopping after 64 classes. The separate
-[overview comparison](benchmarks/market/comparisons.md#overview-repeatability-on-pixel)
-showed no consistent benefit. See the [paired results](benchmarks/market/comparisons.md#dex-headers-and-class-enumeration)
-for P95, byte counts and JVM timings.
+The full traversal used 2 warmups and 9 samples per APK, so P95 is the
+slowest observation. Header reads and early exits used
+5 warmups and 21 samples. Stopping at 64 classes leaves the rest of
+the current entry unchecked. See the [traversal CSV](benchmarks/market/traversal.csv)
+for allocation and heap measurements.
 
 ### Earlier paired comparisons
 
-We alternated each baseline and candidate in the same test build.
-These earlier runs isolate the DEX projection and browser changes.
-Each pair produced matching results. We measured the fresh reads
-and mixed queries above separately.
+These historical runs alternated each baseline and candidate in the
+same test build. Each pair produced matching results. The fresh reads
+and mixed queries above come from a separate run.
 
 | Workload | Runtime | Median time change | Median allocation reduction |
 | --- | --- | --- | --- |
@@ -640,13 +758,13 @@ Each variant had 7 warmups and 31 samples.
 
 | APK | Pixel uncached ms | Pixel hit µs | Mac uncached ms | Mac hit µs |
 | --- | ---: | ---: | ---: | ---: |
-| WeChat | 3.79 / 5.94 | 13.51 / 51.84 | 5.93 / 6.15 | 3.58 / 13.08 |
-| QQ | 2.74 / 4.26 | 9.24 / 23.56 | 4.44 / 4.59 | 6.25 / 11.46 |
-| Douyin | 4.91 / 9.65 | 8.51 / 55.79 | 7.49 / 7.77 | 4.21 / 13.21 |
-| Bilibili | 3.50 / 4.89 | 9.40 / 67.55 | 4.35 / 4.54 | 3.33 / 13.17 |
+| WeChat | 2.35 / 5.26 | 14.24 / 68.69 | 1.03 / 1.07 | 1.75 / 3.08 |
+| QQ | 1.56 / 1.95 | 8.22 / 37.68 | 0.76 / 0.83 | 4.54 / 9.50 |
+| Douyin | 2.37 / 4.05 | 10.09 / 29.30 | 1.17 / 1.29 | 2.83 / 16.88 |
+| Bilibili | 1.48 / 2.10 | 7.08 / 30.96 | 0.69 / 0.78 | 2.96 / 9.88 |
 
 The [benchmark guide](benchmarks/market/README.md) covers input hashes,
-reproduction, memory use and the comparison with the previous build.
+reproduction, memory use and the historical baseline.
 The [CSV](benchmarks/market/results.csv) includes timings, byte counts
 and allocation counters. The [R8 comparison](benchmarks/README.md#r8-size-for-the-same-consumer)
 measures release code size separately.

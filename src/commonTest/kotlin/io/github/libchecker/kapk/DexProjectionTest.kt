@@ -33,6 +33,22 @@ class DexProjectionTest {
         Dex.openOrThrow(bytes, limits = limits).use { assertEquals(paged, it.scan(query)) }
     }
 
+    @Test fun mixedPrefixAndUnscopedAlternativesKeepIndependentClassEvidence() = runTest {
+        val query = dexScanQuery {
+            group("excluded") { classPrefix("absent."); string("marker") }
+            group("exact") { className("dev.kapk.fixture.Calls") }
+            group("any") { string("marker") }
+            group("alternative") { classPrefix("absent."); calls("dev.kapk.fixture.Calls", "used") }
+            group("alternative") { string("marker") }
+        }
+        compare(query)
+        Dex.openOrThrow(annotatedDex()).use { view ->
+            val result = view.scan(query).getOrThrow()
+            assertEquals(setOf("exact", "any", "alternative"), result.matches.keys)
+            assertEquals(1, result.matches.getValue("alternative").alternative)
+        }
+    }
+
     @Test fun projectedAndPagedScansAgreeOnMatchesAndMisses() = runTest {
         compare(mixed)
         compare(dexScanQuery {
@@ -95,6 +111,52 @@ class DexProjectionTest {
                 assertEquals(slow.exceptionOrNull()?.let { it::class }, fast.exceptionOrNull()?.let { it::class }, hex)
             }
         }
+    }
+
+    @Test fun residentReferenceCursorAgreesWithPagedTraversalThroughPayloadsAndBadOperands() = runTest {
+        val bytes = annotatedDex()
+        val query = dexScanQuery {
+            group("all") { calls("missing.Api", "never") }
+            group("string") { string("marker") }
+            group("call") { calls("dev.kapk.fixture.Calls", "used") }
+        }
+        val (invoke, array) = Dex.openOrThrow(bytes).use {
+            it.body("invoke").code!!.offset.toInt() + 16 to it.body("array").code!!.offset.toInt() + 16
+        }
+        for (input in listOf(
+            bytes, bytes.patch(invoke + 2, 65535, 2), bytes.patch(invoke + 6, 65535, 2),
+            bytes.patch(array, 0x73, 2), bytes.patch(array + 10, 0x7fffffff),
+            bytes.patch(array + 18, 0x7fff, 2), bytes.patch(array + 20, -1),
+            bytes.patch(array - 4, 1).patch(array, 0x18, 2),
+            bytes.patch(array - 4, 1).patch(array, 0x100, 2),
+            bytes.patch(array - 4, 2).patch(array, 0x300, 2),
+        )) {
+            compare(query, input)
+        }
+        compare(query, bytes, DexLimits(maxCodeUnits = 7))
+    }
+
+    @Test fun externalCancellationDuringInstructionTraversalStopsBeforeAnotherClass() = runTest {
+        val query = dexScanQuery { group("absent") { calls("missing.Api", "never") } }
+        val bytes = annotatedDex()
+        suspend fun check(view: DexView) {
+            var entered = false
+            var visits = 0
+            val failure = CancellationException("interrupted")
+            val thrown = assertFailsWith<CancellationException> {
+                view.scan(query, checkCancelled = {
+                    if (entered) throw failure
+                }) { _, _ ->
+                    entered = true
+                    visits++
+                }
+            }
+            assertSame(failure, thrown)
+            assertTrue(visits in 1..view.header.classes)
+        }
+        Dex.openOrThrow(bytes).use { check(it) }
+        val zip = ZipFixture(member("classes.dex", bytes)).bytes
+        Apk.open(zip).use { apk -> apk.openDex().getOrThrow().use { check(it) } }
     }
 
     @Test fun scanLimitsAndCancellationRemainEnforced() = runTest {

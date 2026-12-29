@@ -14,6 +14,7 @@ internal interface BoundedSource {
     suspend fun batch(ranges: List<ReadRange>, headroom: Long): BinaryReader?
     fun bytesInPage(offset: Long): Int
     fun slice(offset: Long, length: Long): BoundedSource
+    suspend fun tryReadFully(buffer: () -> ByteArray): ByteArray?
     suspend fun pageWindow(offset: Long, count: Int): PageWindow
     suspend fun window(offset: Long, count: Int): BinaryReader
     suspend fun inflateTo(offset: Long, count: Long, prefix: Boolean = false, emit: suspend (ByteArray) -> Unit)
@@ -109,6 +110,23 @@ internal class ReadSession(
             pages.remove(key)
             if (pages.size == maxPages) pages.remove(pages.keys.first())
             return Page(fetchStart, data).also { pages[key] = it }
+        }
+
+        /** Copy a complete, dense range into a traversal-owned buffer. Sparse readers
+         * keep the shared page cache when direct I/O or sufficient headroom is unavailable. */
+        override suspend fun tryReadFully(buffer: () -> ByteArray): ByteArray? = lock.withLock {
+            check(!closed)
+            val buffered = source as? BufferedArchiveSource ?: return null
+            // Retain enough quota for one more pass over the archive before opting in.
+            if (budget.inputLeft - size < source.size) return null
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            val destination = buffer()
+            require(size <= destination.size)
+            budget.reserveInput(size)
+            buffered.readInto(base, destination, size.toInt())
+            context.ensureActive()
+            destination
         }
 
         override suspend fun pageWindow(offset: Long, count: Int): PageWindow = lock.withLock {

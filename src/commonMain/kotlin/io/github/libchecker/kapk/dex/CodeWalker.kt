@@ -8,47 +8,64 @@ import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.UserCallbackFailure
 import io.github.libchecker.kapk.asIssue
+import io.github.libchecker.kapk.binary.MemoryInput
 import io.github.libchecker.kapk.binary.checkedInt
 import io.github.libchecker.kapk.io.BinaryReader
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal class EncodedMethod(
-    val classIndex: Int,
-    val ownerIndex: Int,
-    val index: Int,
-    val flags: Int,
-    val direct: Boolean,
-    val offset: Long,
-) {
-    suspend fun code(dex: DexAccess): DexCode? {
+/** Private to a walk. Only immutable resolved values reach public callbacks. */
+internal class EncodedMethod(private val dex: DexAccess) {
+    private val bytes = (dex.file.input as? MemoryInput)?.cursor()
+    var classIndex = 0
+    var ownerIndex = 0
+    var index = 0
+    var flags = 0
+    var direct = false
+    var offset = 0L
+
+    private var registers = 0
+    private var incoming = 0
+    private var outgoing = 0
+    private var tries = 0
+    private var debug = 0L
+    var units = 0
+        private set
+
+    /** Borrow a code header for this method. Materialize it only when it escapes to a typed visitor. */
+    suspend fun readCode() {
         val withoutCode = flags and (0x100 or 0x400) != 0 // native or abstract
         require((offset == 0L) == withoutCode) { "Invalid method code offset" }
-        if (offset == 0L) return null
+        if (offset == 0L) {
+            units = 0
+            return
+        }
         dex.data(offset, 16, 4)
-        val header = dex.file.input.read(offset, 16)
-        val registers = header.readU16Le()
-        val incoming = header.readU16Le()
-        val outgoing = header.readU16Le()
-        val tries = header.readU16Le()
-        val debug = header.readU32Le()
-        val units = header.readU32Le().checkedInt()
+        val header = bytes?.apply { seek(offset.checkedInt()) } ?: dex.file.input.read(offset, 16)
+        registers = header.readU16Le()
+        incoming = header.readU16Le()
+        outgoing = header.readU16Le()
+        tries = header.readU16Le()
+        debug = header.readU32Le()
+        units = header.readU32Le().checkedInt()
         require(incoming <= registers && units > 0)
         if (debug != 0L) dex.data(debug, 1)
         val padding = if (tries > 0 && units % 2 != 0) 2 else 0
         dex.data(offset + 16, units * 2L + padding + tries * 8L)
-        return DexCode(offset, registers, incoming, outgoing, tries, debug, units)
     }
 
-    suspend fun checkOwner(dex: DexAccess) {
-        val owner = dex.file.input.read(dex.file.methods.at(index), 2).readU16Le()
-        require(owner == ownerIndex) { "Method is declared on another class" }
+    suspend fun checkOwner() {
+        val at = dex.file.methods.at(index)
+        val method = bytes?.apply { seek(at.checkedInt()) } ?: dex.file.input.read(at, 2)
+        require(method.readU16Le() == ownerIndex) { "Method is declared on another class" }
     }
 
-    suspend fun resolve(dex: DexAccess): DexDeclaredMethod {
+    suspend fun resolve(): DexDeclaredMethod {
         val method = dex.method(index)
         require(method.owner == dex.type(ownerIndex)) { "Method is declared on another class" }
-        return DexDeclaredMethod(index, method, flags, direct, code(dex))
+        readCode()
+        val code = if (units == 0) null else DexCode(offset, registers, incoming, outgoing, tries, debug, units)
+        return DexDeclaredMethod(index, method, flags, direct, code)
     }
 }
 
@@ -89,12 +106,14 @@ internal class CodeWalker(private val dex: DexAccess, private val issues: Mutabl
         visit: suspend (EncodedMethod) -> DexVisit,
     ) {
         val context = currentCoroutineContext()
+        val memory = (dex.file.input as? MemoryInput)?.cursor()
+        val current = EncodedMethod(dex)
         for (ordinal in 0 until dex.header.classes) {
             context.ensureActive()
             if (exhausted || stopped) break
             try {
                 dex.charge()
-                val def = dex.classDef(ordinal)
+                val def = memory?.windowAt(dex.file.classes.at(ordinal).checkedInt(), 32) ?: dex.classDef(ordinal)
                 val ownerIndex = def.readU32Le().checkedInt()
                 dex.file.types.at(ownerIndex)
                 classes++
@@ -103,42 +122,52 @@ internal class CodeWalker(private val dex: DexAccess, private val issues: Mutabl
                 val start = def.readU32Le()
                 if (start == 0L) continue
                 val cursor = DexCursor(dex, start)
-                val static = cursor.index()
-                val instance = cursor.index()
-                val direct = cursor.index()
-                val virtual = cursor.index()
+                // Up to five bytes per ULEB. Check the window once per record, even for
+                // resident input. BinaryReader still rejects a truncated final record.
+                if (cursor.buffer.remaining < 20) cursor.refill()
+                val static = cursor.buffer.uleb()
+                val instance = cursor.buffer.uleb()
+                val direct = cursor.buffer.uleb()
+                val virtual = cursor.buffer.uleb()
                 require(static.toLong() + instance <= dex.header.fields && direct.toLong() + virtual <= dex.header.methods)
-                for (count in intArrayOf(static, instance)) {
+                for (list in 0..1) {
+                    val count = if (list == 0) static else instance
                     var field = 0L
                     repeat(count) { i ->
                         if (i % 128 == 0) context.ensureActive()
                         dex.charge()
-                        val delta = cursor.unsigned()
+                        if (cursor.buffer.remaining < 10) cursor.refill()
+                        val delta = cursor.buffer.unsignedLeb()
                         require(i == 0 || delta > 0)
                         field += delta
                         dex.file.fields.at(field.checkedInt())
-                        cursor.unsigned()
+                        cursor.buffer.unsignedLeb()
                     }
                 }
                 // Direct and virtual lists each restart the delta-encoded method ID at zero.
+                current.classIndex = ordinal
+                current.ownerIndex = ownerIndex
                 var skipClass = false
                 for (group in 0..1) {
                     if (skipClass) break
-                    val count = if (group == 0) direct else virtual
+                    current.direct = group == 0
+                    val count = if (current.direct) direct else virtual
                     var method = 0L
                     for (i in 0 until count) {
                         context.ensureActive()
                         dex.charge()
-                        val delta = cursor.unsigned()
+                        if (cursor.buffer.remaining < 15) cursor.refill()
+                        val delta = cursor.buffer.unsignedLeb()
                         require(i == 0 || delta > 0)
                         method += delta
                         val index = method.checkedInt()
                         dex.file.methods.at(index)
-                        val flags = cursor.unsigned().toInt()
-                        val offset = cursor.unsigned()
+                        current.index = index
+                        current.flags = cursor.buffer.unsignedLeb().toInt()
+                        current.offset = cursor.buffer.unsignedLeb()
                         methods++
                         val action = try {
-                            visit(EncodedMethod(ordinal, ownerIndex, index, flags, group == 0, offset))
+                            visit(current)
                         } catch (_: ScanLimit) {
                             return
                         } catch (e: Exception) {

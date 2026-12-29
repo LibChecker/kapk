@@ -1,7 +1,6 @@
 package io.github.libchecker.kapk
 
 import io.github.libchecker.kapk.binary.DexPageInput
-import io.github.libchecker.kapk.binary.checkedInt
 import io.github.libchecker.kapk.dex.DescriptorBlock
 import io.github.libchecker.kapk.dex.DescriptorStream
 import kotlinx.coroutines.channels.Channel
@@ -22,10 +21,27 @@ suspend fun ApkArchive.visitDexClasses(
     limits: DexLimits = DexLimits(),
     maxTableBytes: Int = 16 * 1024 * 1024,
     visit: (DexFile, Int, String) -> DexFileVisit,
+): ParseResult<DexClassesVisited> = visitClasses(scope, null, limits, maxTableBytes, visit)
+
+/** Stream one explicit entry by ordinal without looking up its name or buffering its entire contents. */
+@Throws(Exception::class)
+suspend fun ApkArchive.visitDexClasses(
+    entry: ApkEntry,
+    limits: DexLimits = DexLimits(),
+    maxTableBytes: Int = 16 * 1024 * 1024,
+    visit: (DexFile, Int, String) -> DexFileVisit,
+): ParseResult<DexClassesVisited> = visitClasses(DexEntryScope.ROOT, entry, limits, maxTableBytes, visit)
+
+private suspend fun ApkArchive.visitClasses(
+    scope: DexEntryScope,
+    selected: ApkEntry?,
+    limits: DexLimits,
+    maxTableBytes: Int,
+    visit: (DexFile, Int, String) -> DexFileVisit,
 ): ParseResult<DexClassesVisited> {
     require(maxTableBytes >= 0)
     val entries = try {
-        dexEntries(scope)
+        if (selected != null) selectedDex(selected) else dexEntries(scope)
     } catch (e: Exception) {
         return ParseResult.Failure(e.asIssue())
     }
@@ -90,8 +106,10 @@ private suspend fun ApkArchive.storedClasses(
             val dex = view.access()
             val file = DexFile(path, view.header)
             dex.charge(view.header.classes)
+            val context = currentCoroutineContext()
             repeat(view.header.classes) { index ->
-                val descriptor = dex.type(dex.classDef(index).readU32Le().checkedInt())
+                context.ensureActive()
+                val descriptor = dex.descriptor(input, index)
                 if (userCallback { emit(file, index, descriptor) } == DexFileVisit.STOP) return false
             }
             start += view.header.fileSize

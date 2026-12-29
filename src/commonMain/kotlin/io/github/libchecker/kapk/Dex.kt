@@ -70,9 +70,17 @@ internal fun String.isRootDex(): Boolean = startsWith("classes") && dexPath.matc
 @Throws(Exception::class)
 suspend fun ApkArchive.dexFiles(): ParseResult<List<DexFile>> = dexFiles(null)
 
-internal suspend fun ApkArchive.dexFiles(candidates: List<ApkEntry>?): ParseResult<List<DexFile>> = parse { issues ->
+/** Probe a physical entry selected from this archive, regardless of its name. */
+@Throws(Exception::class)
+suspend fun ApkArchive.dexFiles(entry: ApkEntry): ParseResult<List<DexFile>> = dexFiles(null, entry)
+
+internal suspend fun ApkArchive.dexFiles(
+    candidates: List<ApkEntry>?,
+    selected: ApkEntry? = null,
+): ParseResult<List<DexFile>> = parse { issues ->
+    val entries = if (selected != null) selectedDex(selected)
+    else matchingEntries(candidates, rootDexPrefixes) { it.name?.isRootDex() == true }
     val files = mutableListOf<DexFile>()
-    val entries = matchingEntries(candidates, rootDexPrefixes) { it.name?.isRootDex() == true }
     val headers = zip.headers(entries, options.maxBufferBytes, probePayload = true)
     for ((index, entry) in entries.withIndex()) {
         currentCoroutineContext().ensureActive()

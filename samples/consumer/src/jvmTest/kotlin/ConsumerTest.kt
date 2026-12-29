@@ -21,6 +21,69 @@ private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
 }
 
 class ConsumerTest {
+    @Test fun borrowedStringPool() = runTest {
+        val data = annotatedDex()
+        val source = object : RandomAccessSource {
+            override val size = data.size.toLong()
+            override suspend fun readAt(offset: Long, count: Int) =
+                data.copyOfRange(offset.toInt(), offset.toInt() + count)
+        }
+        suspend fun lookup(view: DexStringView): String? =
+            view.stringAt(checkNotNull(view.findString("Lkotlin/Metadata;").getOrThrow())).getOrThrow()
+        Dex.openStrings(source, inputBytes = 1024).getOrThrow().use { strings ->
+            assertEquals("Lkotlin/Metadata;", lookup(strings))
+            Dex.openOrThrow(data).use { assertEquals(lookup(it.strings), lookup(strings)) }
+        }
+    }
+
+    @Test fun classProjections() = runTest {
+        Dex.visitFiles(annotatedDex()) { view ->
+            var observed = false
+            view.visitClassIntArrays("Lkotlin/Metadata;", "mv") { owner, values ->
+                assertEquals("Ldev/kapk/fixture/MetadataSample;", owner)
+                assertContentEquals(intArrayOf(2, 3, 0), values)
+                observed = true
+            }.getOrThrow()
+            assertTrue(observed)
+            DexFileVisit.CONTINUE
+        }.getOrThrow()
+    }
+
+    @Test fun borrowedEntryAndXmlVisitors() = runTest {
+        val data = annotatedDex()
+        Apk.open(zip("payload.bin" to data)).use { archive ->
+            val selected = archive.entries().getOrThrow().single()
+            val file = archive.dexFiles(selected).getOrThrow().single()
+            assertTrue(archive.visitDexClasses(selected) { _, _, _ -> DexFileVisit.STOP }.getOrThrow().stopped)
+            archive.visitDexFiles(selected) { source, view ->
+                assertEquals(file, source)
+                assertEquals(data.size.toLong(), view.containerSize)
+                val query = dexScanQuery { group("marker") { string("marker") } }
+                val result = view.scan(query, resolveAtUse = true) { i, n -> assertTrue(i in 0 until n) }
+                assertTrue("marker" in result.getOrThrow().matches)
+                DexFileVisit.CONTINUE
+            }.getOrThrow()
+        }
+        Dex.visitFiles(data + ByteArray(64), byteCount = data.size) { view ->
+            var count = 0
+            view.visitAnnotations { count++ }.getOrThrow()
+            assertTrue(count > 0)
+            DexFileVisit.CONTINUE
+        }.getOrThrow()
+        val xml = Apk.open(baseApk()).use { it.readEntry("AndroidManifest.xml").getOrThrow() }
+        var pkg: String? = null
+        BinaryXml.visitElements(xml, validateStringPool = true) { root ->
+            assertEquals(XmlName(null, "manifest"), root)
+            object : XmlElementVisitor {
+                override fun attribute(attribute: XmlAttribute) {
+                    if (attribute.name.local == "package") pkg = attribute.stringValue
+                }
+            }
+        }.getOrThrow()
+        assertEquals("dev.kapk.fixture", pkg)
+        BinaryXml.visitChecked(xml, XmlName(null, "manifest")) {}.getOrThrow()
+    }
+
     @Test fun archiveAndResults() = runTest {
         val bytes = baseApk()
         val app = summary(bytes, "fr").getOrThrow()

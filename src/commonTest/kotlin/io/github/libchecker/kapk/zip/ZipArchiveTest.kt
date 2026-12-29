@@ -206,6 +206,26 @@ class ZipArchiveTest {
     }
 
     @Test
+    fun indexedNamesPreserveBytesAndRejectAllDuplicateOccurrences() = runTest {
+        val paths = listOf("a", "classes.dex", "res/图标.png", "assets/" + "b".repeat(4096), "a\u0000b")
+        val members = paths.map { Member(it.encodeToByteArray()) }
+        withZip(ZipFixture(*members.toTypedArray(), Member(dex), Member(dex)).bytes) { zip ->
+            val index = zip.index()
+            for ((n, path) in paths.withIndex()) {
+                val entry = index.entries[n]
+                val raw = entry.rawName()
+                assertContentEquals(path.encodeToByteArray(), raw)
+                raw.fill(0)
+                assertContentEquals(path.encodeToByteArray(), entry.rawName())
+                assertEquals("hello", zip.text(entry))
+                if (path != "classes.dex") assertSame(entry, index.find(path))
+            }
+            assertFailsWith<AmbiguousEntry> { index.find("classes.dex") }
+            assertEquals(3, index.entries.count { it.name == "classes.dex" })
+        }
+    }
+
+    @Test
     fun verifiesUnicodePathChecksumAndKeepsRawNames() = runTest {
         val unicode = "assets/π".encodeToByteArray()
         val extra = u16(0x7075) + u16(5 + unicode.size) + byteArrayOf(1) +

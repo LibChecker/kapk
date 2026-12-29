@@ -24,6 +24,13 @@ data class DexArchiveResult(
 
 private val nestedDexPath = Regex("classes[0-9]*\\.dex")
 
+internal fun ApkArchive.selectedDex(entry: ApkEntry): List<ApkEntry> {
+    checkOpen()
+    zip.requireOwned(entry)
+    require(entry.name != null && !entry.isDirectory) { "Expected a named DEX entry" }
+    return listOf(entry)
+}
+
 internal suspend fun ApkArchive.dexEntries(scope: DexEntryScope): List<ApkEntry> {
     val names = mutableSetOf<String>()
     val prefixes = if (scope == DexEntryScope.ROOT) rootDexPrefixes else null
@@ -47,6 +54,14 @@ suspend fun ApkArchive.visitDexFiles(
     visit: suspend (DexFile, DexView) -> DexFileVisit,
 ): ParseResult<DexFilesVisited> = visitFiles(scope, limits, null, false, null, visit)
 
+/** Read one caller-selected physical entry, including every logical header in a DEX 041 container. */
+@Throws(Exception::class)
+suspend fun ApkArchive.visitDexFiles(
+    entry: ApkEntry,
+    limits: DexLimits = DexLimits(),
+    visit: suspend (DexFile, DexView) -> DexFileVisit,
+): ParseResult<DexFilesVisited> = visitFiles(DexEntryScope.ROOT, limits, null, false, null, visit, entry)
+
 /** Provided only by opt-in platform readers. Consume results strictly in directory order. */
 internal interface DexReadAhead : AutoCloseable {
     suspend fun read(index: Int): BinaryInput
@@ -61,9 +76,11 @@ private suspend fun ApkArchive.visitFiles(
     exhaustive: Boolean,
     prefetch: DexReadAheadFactory?,
     visit: suspend (DexFile, DexView) -> DexFileVisit,
+    selected: ApkEntry? = null,
+    dense: Boolean = false,
 ): ParseResult<DexFilesVisited> {
     val entries = try {
-        dexEntries(scope)
+        if (selected != null) selectedDex(selected) else dexEntries(scope)
     } catch (e: Exception) {
         return ParseResult.Failure(e.asIssue())
     }
@@ -88,7 +105,7 @@ private suspend fun ApkArchive.visitFiles(
             val path = requireNotNull(entry.name)
             try {
                 physical++
-                val input = queue?.read(index) ?: buffer.read(entry)
+                val input = queue?.read(index) ?: buffer.read(entry, dense)
                 var offset = 0L
                 do {
                     if (logical >= options.maxEntries) throw BudgetExceeded(Limit.ENTRIES)
@@ -148,8 +165,9 @@ internal suspend fun scanArchives(
     var logical = 0
     var stopped = false
     val exhaustive = query.annotations != null || query.stringPrefixes.isNotEmpty()
+    val dense = query.annotations?.let { it.sites.isNotEmpty() && it.types?.isEmpty() != true } == true
     for ((split, archive) in archives) {
-        val visited = archive.visitFiles(scope, limits, split, exhaustive, prefetch) { file, view ->
+        val visited = archive.visitFiles(scope, limits, split, exhaustive, prefetch, dense = dense, visit = { file, view ->
             val projected = query.copy(groups = pending, poolStrings = remainingStrings)
             val result = view.scan(projected)
             val value = when (result) {
@@ -170,7 +188,7 @@ internal suspend fun scanArchives(
             }
             val done = pending.isEmpty() && remainingStrings.isEmpty() && !exhaustive
             if (done || issues.size >= 1024) DexFileVisit.STOP else DexFileVisit.CONTINUE
-        }
+        })
         val summary = visited.collect(split, issues)
         if (summary != null) {
             entries += summary.entries

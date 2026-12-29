@@ -6,7 +6,7 @@ in nanoseconds, median allocation, sampled heap growth, file reads,
 budget charges and inflated bytes. [Native and browser timings](portable/results.csv)
 cover the overview query. The APKs stay outside version control.
 
-The [paired comparisons](comparisons.md) isolate changes to DEX header
+The [historical paired comparisons](comparisons.md) isolate changes to DEX header
 reads, class enumeration, mixed queries and browser reads.
 
 ## Inputs
@@ -32,15 +32,15 @@ visibility requests. They do not count as declared components.
 
 ## Method
 
-The library was built from `e1305c4`. The Pixel 9a ran Android 17 (API 37)
-with a 256 MiB ART heap. The same debug test APK supplied the runner for
-archive, marker and mixed queries. Its SHA-256 was
-`abc578a855fed2508e0de38d96870db5cd6cf70fce37d8cbcbebbafd785eb906`.
-Android's `app_process` read each file directly from shared storage.
+The Pixel 9a ran Android 17 (API 37) with a 256 MiB ART heap.
+The same debug test APK ran the archive, marker and mixed queries.
+Its SHA-256 was
+`ba2550d5825942b42658638e77ef3ec98ce63145b35edab66bf3c950272962db`.
+Android's `app_process` read the APKs directly from shared storage.
 The Mac used local copies on an M2 Pro with 32 GiB of memory, macOS
-27.3 and an OpenJDK 17.0.11 test worker with a 1 GiB heap. Both runners
-hashed the inputs before timing and ran with warm file caches. Startup,
-installation and transfers are outside the timing window.
+27.3 and an OpenJDK 17.0.11 test worker with a 1 GiB heap.
+Both runners hashed the inputs before timing. The file caches were warm.
+Timings exclude process startup, installation and file transfers.
 
 The suite requires complete results. It compares archive and marker values
 with an untimed reference, including the order of files and matches.
@@ -114,14 +114,14 @@ metric measures retained memory or process RSS.
 
 | APK | Runtime | Identity | Basic | Full | Indexed | Overview | DEX serial | DEX parallel |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| WeChat | Pixel 9a | 5.5 / 5.6 | 5.5 / 5.6 | 11.0 / 11.1 | 14.0 / 14.1 | 10.4 / 10.6 | 22.2 / 22.3 | n/a |
-| QQ | Pixel 9a | 5.2 / 5.3 | 5.2 / 5.3 | 9.1 / 9.2 | 19.1 / 19.2 | 11.9 / 12.1 | 30.9 / 30.9 | n/a |
-| Douyin | Pixel 9a | 8.9 / 9.0 | 8.9 / 9.0 | 15.1 / 15.2 | 23.9 / 24.0 | 16.2 / 16.4 | 33.4 / 28.7 | n/a |
-| Bilibili | Pixel 9a | 4.2 / 4.3 | 4.2 / 4.3 | 7.7 / 7.8 | 15.6 / 15.7 | 10.5 / 10.7 | 25.5 / 25.6 | n/a |
-| WeChat | Mac JVM | 5.1 / 6.0 | 5.1 / 6.0 | 10.7 / 11.8 | 14.3 / 15.0 | 9.5 / 10.0 | 22.3 / 21.3 | 35.7 / 33.9 |
-| QQ | Mac JVM | 4.6 / 5.0 | 4.7 / 5.0 | 8.5 / 9.0 | 20.0 / 20.7 | 10.3 / 10.9 | 31.4 / 32.0 | 45.9 / 48.0 |
-| Douyin | Mac JVM | 8.0 / 9.0 | 8.0 / 9.0 | 14.4 / 15.0 | 24.8 / 25.8 | 14.3 / 14.9 | 33.2 / 30.0 | 44.8 / 35.2 |
-| Bilibili | Mac JVM | 3.9 / 4.0 | 3.9 / 4.0 | 7.3 / 7.8 | 16.0 / 16.1 | 9.4 / 9.9 | 25.5 / 26.7 | 38.8 / 41.0 |
+| WeChat | Pixel 9a | 3.7 / 3.8 | 3.7 / 3.8 | 5.7 / 5.8 | 11.0 / 11.2 | 8.6 / 8.7 | 21.0 / 21.1 | n/a |
+| QQ | Pixel 9a | 3.9 / 4.0 | 3.9 / 4.0 | 5.1 / 5.2 | 15.7 / 15.8 | 10.6 / 10.7 | 28.7 / 28.6 | n/a |
+| Douyin | Pixel 9a | 6.6 / 6.7 | 6.6 / 6.7 | 8.8 / 8.9 | 19.3 / 19.4 | 13.9 / 14.0 | 30.9 / 30.9 | n/a |
+| Bilibili | Pixel 9a | 2.9 / 3.0 | 2.9 / 3.0 | 4.0 / 4.1 | 12.7 / 12.9 | 9.1 / 9.3 | 24.0 / 24.2 | n/a |
+| WeChat | Mac JVM | 3.2 / 4.0 | 3.2 / 4.0 | 5.5 / 6.0 | 11.1 / 12.0 | 7.6 / 8.4 | 21.1 / 20.2 | 34.5 / 32.8 |
+| QQ | Mac JVM | 3.2 / 3.8 | 3.2 / 4.0 | 4.6 / 5.0 | 16.2 / 16.7 | 8.9 / 9.1 | 29.0 / 29.8 | 43.6 / 45.4 |
+| Douyin | Mac JVM | 5.5 / 6.0 | 5.5 / 6.0 | 8.0 / 8.9 | 19.8 / 20.6 | 11.8 / 12.4 | 30.8 / 28.5 | 42.5 / 33.0 |
+| Bilibili | Mac JVM | 2.4 / 3.0 | 2.4 / 3.0 | 3.7 / 4.0 | 12.9 / 12.9 | 8.0 / 8.1 | 23.9 / 24.2 | 37.1 / 38.0 |
 
 ART reports process-wide allocations in blocks. A zero median can include
 small allocations. The JVM uses the test thread for archive operations
@@ -149,18 +149,23 @@ and compilation settings differ between targets.
 
 | Target | APK | Indexed ms | Overview ms | P50 change |
 | --- | --- | ---: | ---: | ---: |
-| macOS arm64 | WeChat | 105.08 / 113.02 | 69.69 / 73.95 | -33.7% |
-| macOS arm64 | QQ | 166.95 / 168.90 | 95.18 / 96.39 | -43.0% |
-| macOS arm64 | Douyin | 199.61 / 202.91 | 123.68 / 124.75 | -38.0% |
-| macOS arm64 | Bilibili | 113.93 / 118.41 | 67.85 / 68.72 | -40.4% |
-| Chrome JS | WeChat | 103.20 / 137.40 | 85.00 / 89.90 | -17.6% |
-| Chrome JS | QQ | 158.70 / 187.40 | 110.10 / 143.20 | -30.6% |
-| Chrome JS | Douyin | 196.20 / 241.20 | 153.30 / 187.30 | -21.9% |
-| Chrome JS | Bilibili | 117.60 / 158.70 | 88.50 / 92.50 | -24.7% |
-| Chrome Wasm | WeChat | 113.10 / 123.70 | 90.80 / 98.40 | -19.7% |
-| Chrome Wasm | QQ | 145.80 / 166.10 | 110.00 / 126.80 | -24.6% |
-| Chrome Wasm | Douyin | 191.60 / 199.70 | 146.90 / 164.00 | -23.3% |
-| Chrome Wasm | Bilibili | 116.20 / 120.80 | 91.10 / 100.60 | -21.6% |
+| macOS arm64 | WeChat | 92.67 / 94.02 | 62.38 / 63.42 | -32.7% |
+| macOS arm64 | QQ | 154.59 / 159.84 | 91.40 / 103.06 | -40.9% |
+| macOS arm64 | Douyin | 186.57 / 193.76 | 117.75 / 126.37 | -36.9% |
+| macOS arm64 | Bilibili | 107.26 / 113.10 | 63.49 / 66.02 | -40.8% |
+| Chrome JS | WeChat | 91.70 / 100.10 | 79.20 / 111.80 | -13.6% |
+| Chrome JS | QQ | 129.10 / 163.50 | 98.40 / 113.40 | -23.8% |
+| Chrome JS | Douyin | 168.70 / 202.30 | 130.60 / 152.00 | -22.6% |
+| Chrome JS | Bilibili | 110.70 / 131.90 | 85.40 / 123.30 | -22.9% |
+| Chrome Wasm | WeChat | 140.20 / 300.70 | 113.20 / 344.40 | -19.3% |
+| Chrome Wasm | QQ | 263.20 / 584.20 | 198.00 / 408.50 | -24.8% |
+| Chrome Wasm | Douyin | 175.80 / 200.60 | 145.20 / 161.30 | -17.4% |
+| Chrome Wasm | Bilibili | 109.10 / 122.90 | 90.10 / 98.60 | -17.4% |
+
+A [second browser run](portable/repeat.csv) used the same library sources,
+build settings, warmups and sample counts in reverse APK order. The higher
+Wasm P95 for WeChat and QQ did not recur. The first two APKs in the
+reverse run showed no similar spike. Both runs are included to show the variation.
 
 To repeat the portable comparison, include `portable/OverviewComparison.kt`
 in a Kotlin test source set. Call `assess(key) { Apk.open(path) }` on
@@ -169,27 +174,49 @@ Use the first 12 characters of the sample hash as `key`. The
 `PROBE times` records use variant 0 for the indexed query and variant
 1 for the filtered overview.
 
+## Additional Pixel measurements
+
+The [traversal measurements](traversal.csv) cover the four APKs above.
+We called `dexFiles()` on a fresh archive, a fresh selective archive
+and an open archive after `entries()`. Header reads and early exits used
+5 warmups and 21 samples. Full class enumeration used 2 warmups and
+9 samples. We compared SHA-256 digests of ordered class data
+against [the earlier run](dex-traversal.csv). We timed a rolling checksum
+over the path, logical header offset, class ordinal and descriptor.
+The full scan read all root DEX entries with a 512 MiB output limit.
+The short scan returned `STOP` after 64 classes.
+
+We repeated the DEX marker query on Douyin. For the mixed query, we
+processed the four APKs in reverse order. The main tables show the
+first run. The [repeat results](repeat.csv) use the same sample counts.
+The repeat runs matched the original input hashes, scan summaries
+and byte counters.
+
 ## Comparison with the previous build
 
-The prior measurements are in `981fc2c:benchmarks/market/results.csv`.
-Both builds use a filtered overview and the same serial DEX table query.
-The marker workload has no annotation projection. Use the
-[mixed query](comparisons.md#dex-projection) to measure that change.
-These results come from separate runs on the same samples and hardware.
-System load and GC can move timings in either direction. See the
-[Pixel overview repeat](comparisons.md#overview-repeatability-on-pixel)
-for two runs of the same build and an alternating comparison.
+The baseline comes from commit `63657c4`. To inspect those measurements,
+run `git show 63657c4:benchmarks/market/results.csv`. Each pair lists the
+baseline first and this run second. Time columns show medians. Percent
+changes use the original nanoseconds before rounding.
+Both runs used a filtered overview and the same serial DEX table query.
+The marker workload skips annotation decoding. See the
+[mixed query](comparisons.md#dex-projection) for that workload.
 
-| Runtime | APK | Overview before / after ms | P50 change | DEX before / after s | P50 change | DEX allocated before / after MiB |
+These independent runs used the same inputs and hardware. System load
+and garbage collection can move timings in either direction. The earlier
+[Pixel overview repeat](comparisons.md#overview-repeatability-on-pixel)
+compared two runs of the same build and alternated the two query paths.
+
+| Runtime | APK | Overview baseline / current ms | P50 change | DEX baseline / current s | P50 change | DEX allocated baseline / current MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Pixel 9a | WeChat | 16.30 / 16.89 | +3.6% | 0.62 / 0.61 | -2.5% | 25.4 / 22.2 |
-| Pixel 9a | QQ | 20.69 / 20.92 | +1.1% | 1.36 / 1.41 | +3.7% | 37.6 / 30.9 |
-| Pixel 9a | Douyin | 24.96 / 30.65 | +22.8% | 1.46 / 1.80 | +23.3% | 41.0 / 33.4 |
-| Pixel 9a | Bilibili | 15.16 / 24.21 | +59.7% | 0.96 / 1.30 | +36.3% | 29.6 / 25.5 |
-| Mac JVM | WeChat | 8.64 / 8.58 | -0.7% | 0.63 / 0.64 | +0.4% | 26.2 / 22.3 |
-| Mac JVM | QQ | 9.12 / 9.05 | -0.7% | 1.38 / 1.37 | -0.7% | 39.5 / 31.4 |
-| Mac JVM | Douyin | 12.61 / 12.35 | -2.0% | 1.55 / 1.55 | +0.5% | 42.3 / 33.2 |
-| Mac JVM | Bilibili | 8.01 / 7.82 | -2.4% | 1.00 / 1.03 | +2.4% | 30.5 / 25.5 |
+| Pixel 9a | WeChat | 16.89 / 20.38 | +20.7% | 0.61 / 0.60 | -1.7% | 22.2 / 21.0 |
+| Pixel 9a | QQ | 20.92 / 20.73 | -0.9% | 1.41 / 1.36 | -4.0% | 30.9 / 28.7 |
+| Pixel 9a | Douyin | 30.65 / 29.62 | -3.4% | 1.80 / 1.60 | -11.2% | 33.4 / 30.9 |
+| Pixel 9a | Bilibili | 24.21 / 18.31 | -24.4% | 1.30 / 1.14 | -12.6% | 25.5 / 24.0 |
+| Mac JVM | WeChat | 8.58 / 3.37 | -60.7% | 0.64 / 0.63 | -0.9% | 22.3 / 21.1 |
+| Mac JVM | QQ | 9.05 / 5.39 | -40.5% | 1.37 / 1.36 | -0.4% | 31.4 / 29.0 |
+| Mac JVM | Douyin | 12.35 / 5.94 | -51.9% | 1.55 / 1.53 | -1.2% | 33.2 / 30.8 |
+| Mac JVM | Bilibili | 7.82 / 3.94 | -49.6% | 1.03 / 1.01 | -1.9% | 25.5 / 23.9 |
 
 ## Reproduce the Android and JVM runs
 

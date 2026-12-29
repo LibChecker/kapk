@@ -44,6 +44,19 @@ internal class DexPageInput(private val source: BoundedSource) : BinaryInput {
     private val windows = arrayOfNulls<PageWindow>(4)
     private var next = 0
 
+    /** Class, type, string and payload pages alternate for each class definition.
+     * Consume this cursor immediately. A later lookup can seek it again. */
+    suspend fun cursor(slot: Int, offset: Long, count: Int): BinaryReader {
+        var page = windows[slot]
+        if (page == null || offset < page.offset || offset - page.offset > page.reader.size - count) {
+            if (count > source.bytesInPage(offset)) return fallback.read(offset, count)
+            page = source.pageWindow(offset, count)
+            windows[slot] = page
+        }
+        page.reader.seek((offset - page.offset).toInt())
+        return page.reader
+    }
+
     override suspend fun read(offset: Long, count: Int): BinaryReader {
         currentCoroutineContext().ensureActive()
         checkRange(source.size, offset, count.toLong())
@@ -69,16 +82,28 @@ internal suspend fun ApkArchive.dexInput(entry: ApkEntry): BinaryInput =
 internal class DexBuffer(private val archive: ApkArchive, private val capacity: Int = 0) {
     private var buffer: ByteArray? = null
 
-    suspend fun read(entry: ApkEntry): BinaryInput {
+    private fun workspace(size: Int): ByteArray {
+        buffer?.takeIf { it.size >= size }?.let { return it }
+        buffer = null
+        val length = maxOf(capacity, size)
+        if (length > archive.options.maxBufferBytes) throw BudgetExceeded(Limit.WINDOW)
+        return ByteArray(length).also { buffer = it }
+    }
+
+    suspend fun read(entry: ApkEntry, dense: Boolean = false): BinaryInput {
+        if (entry.isStored) {
+            val source = archive.zip.storedSource(entry)
+            // Dense annotation scans interleave more tables than the page cache can pin.
+            if (dense && entry.size <= archive.options.maxBufferBytes) {
+                val size = entry.size.toInt()
+                source.tryReadFully { workspace(size) }?.let { return MemoryInput(it, size) }
+            }
+            return DexPageInput(source)
+        }
         if (!entry.isDeflated) return archive.dexInput(entry)
         if (entry.size > archive.options.maxBufferBytes) throw BudgetExceeded(Limit.WINDOW)
         val size = entry.size.toInt()
-        val output = buffer?.takeIf { it.size >= size } ?: run {
-            buffer = null
-            val length = maxOf(capacity, size)
-            if (length > archive.options.maxBufferBytes) throw BudgetExceeded(Limit.WINDOW)
-            ByteArray(length).also { buffer = it }
-        }
+        val output = workspace(size)
         archive.zip.readDeflated(entry, output)
         return MemoryInput(output, size)
     }

@@ -11,7 +11,11 @@ import io.github.libchecker.kapk.io.checkRange
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal class DexReader(val input: BinaryInput, val size: Long) {
+internal class DexReader(
+    val input: BinaryInput,
+    val size: Long,
+    val physicalSize: Long = size,
+) {
     class Section(val count: Int, val offset: Long, val stride: Int) {
         fun at(index: Int): Long {
             require(index in 0 until count) { "Invalid DEX index $index" }
@@ -49,12 +53,13 @@ internal class DexReader(val input: BinaryInput, val size: Long) {
         val length = h.readU32Le()
         val headerSize = h.readU32Le()
         require(headerSize == if (version == 41) 120L else 112L)
-        require(length >= headerSize && length <= size - at && at % 4 == 0L)
+        require(length >= headerSize && length <= physicalSize - at && at % 4 == 0L)
         if (version == 41) {
+            require(physicalSize == size)
             val container = input.read(at + 112, 8)
             require(container.readU32Le() == size && container.readU32Le() == at)
         } else {
-            require(at == 0L && length == size)
+            require(at == 0L && length == physicalSize)
         }
         if (h.readU32Le() != 0x12345678L) throw UnsupportedOperationException("Unsupported DEX byte order")
         val linkSize = h.readU32Le()
@@ -101,8 +106,10 @@ internal class DexReader(val input: BinaryInput, val size: Long) {
 internal fun BinaryReader.uleb(): Int = unsignedLeb().checkedInt()
 
 internal fun BinaryReader.unsignedLeb(): Long {
-    var value = 0L
-    for (shift in 0..28 step 7) {
+    val first = readU8()
+    if (first < 128) return first.toLong()
+    var value = (first and 127).toLong()
+    for (shift in 7..28 step 7) {
         val b = readU8()
         require(shift != 28 || b <= 15) { "Invalid DEX ULEB128" }
         value = value or ((b and 127).toLong() shl shift)

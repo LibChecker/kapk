@@ -61,6 +61,39 @@ class DexStreamTest {
     }
 
     @Test
+    fun storedClassPagesClipLongAndNonAsciiDescriptorsAndPreserveLimits() = runTest {
+        val original = dexFixture()
+        val start = original.binaryInput().read(108, 4).readU32Le()
+        // The local header and name take 41 bytes. Split a string immediately after the ULEB header.
+        for (sample in listOf("Ltest/正常;", "Ltest/" + "a".repeat(300) + ";", "Ltest/Plain;")) {
+            val at = 65536 - 41 - 2
+            val n = sample.length
+            val length = if (n < 128) byteArrayOf(n.toByte()) else byteArrayOf((n or 128).toByte(), (n ushr 7).toByte())
+            val data = original.copyOf(at) + length + sample.encodeToByteArray() + byteArrayOf(0)
+            u32(data.size.toLong()).copyInto(data, 32)
+            u32(data.size - start).copyInto(data, 104)
+            u32(at.toLong()).copyInto(data, 112 + 4 * 5)
+            for (bytes in listOf(data, data.patch(data.size - 1, 1, 1))) {
+                Apk.open(ZipFixture(member("classes.dex", bytes)).bytes).use { apk ->
+                    val result = apk.visitDexClasses { _, _, name ->
+                        assertEquals(sample, name)
+                        DexFileVisit.CONTINUE
+                    }
+                    if (bytes === data) {
+                        assertEquals(1, result.getOrThrow().classes)
+                        val tight = apk.visitDexClasses(limits = DexLimits(maxStringChars = n - 1)) { _, _, _ ->
+                            error("Visited an over-budget descriptor")
+                        }
+                        assertEquals(IssueKind.BUDGET, tight.issues.single().kind)
+                    } else {
+                        assertEquals(IssueKind.MALFORMED, result.issues.single().kind)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun invalidEntryKeepsLaterEvidenceAndBudgetFailureIsNotAbsence() = runTest {
         val dex = dexFixture()
         val broken = dex.patch(300, 0xffffffff)

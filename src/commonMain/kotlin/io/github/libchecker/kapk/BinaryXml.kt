@@ -1,8 +1,6 @@
 package io.github.libchecker.kapk
 
-import io.github.libchecker.kapk.binary.Chunk
-import io.github.libchecker.kapk.binary.StringPool
-import io.github.libchecker.kapk.binary.binaryInput
+import io.github.libchecker.kapk.binary.XmlStringPool
 import io.github.libchecker.kapk.binary.checkedInt
 import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BudgetExceeded
@@ -71,6 +69,13 @@ sealed interface XmlEvent {
     ) : XmlEvent
 }
 
+/** Return null from [child] to skip an entire subtree's attributes. */
+interface XmlElementVisitor {
+    fun child(name: XmlName): XmlElementVisitor? = null
+    fun attribute(attribute: XmlAttribute) {}
+    fun end() {}
+}
+
 /** Reads compiled Android XML. The root element has depth zero. */
 object BinaryXml {
     @Throws(Exception::class)
@@ -80,6 +85,65 @@ object BinaryXml {
         onEvent: (XmlEvent) -> Unit,
     ) = decode(bytes, { _, _ -> true }, include, null, onEvent)
 
+    /**
+     * Check an optional root and report damaged non-root attribute strings without losing later events.
+     * Structural errors fail the visit. Callbacks may already have run when a failure is returned.
+     */
+    @Throws(Exception::class)
+    suspend fun visitChecked(
+        bytes: ByteArray,
+        root: XmlName? = null,
+        include: (depth: Int, element: XmlName, attribute: XmlName) -> Boolean = { _, _, _ -> true },
+        onEvent: (XmlEvent) -> Unit,
+    ): ParseResult<Unit> = parse { issues ->
+        decode(
+            bytes,
+            { depth, name ->
+                require(depth != 0 || root == null || name == root) { "Unexpected XML root" }
+                true
+            },
+            { depth, element, attribute -> userCallback { include(depth, element, attribute) } },
+            { name, line ->
+                if (issues.size >= 1024) throw BudgetExceeded(Limit.NODES)
+                issues += ParseIssue(IssueKind.MALFORMED, "Invalid ${name.local} at line $line")
+            },
+        ) { event -> userCallback { onEvent(event) } }
+    }
+
+    /**
+     * Synchronous projection over an already inflated XML file. Only selected elements deliver
+     * attributes. Namespace and text records are not projected. Their framing is still checked.
+     * [validateStringPool] also checks lengths, terminators and style bounds for unselected strings.
+     */
+    @Throws(Exception::class)
+    fun visitElements(
+        bytes: ByteArray,
+        checkCancelled: () -> Unit = {},
+        validateStringPool: Boolean = false,
+        root: (XmlName) -> XmlElementVisitor?,
+    ): ParseResult<Unit> = parse { issues ->
+        val visitors = mutableListOf<XmlElementVisitor?>()
+        decodeBytes(
+            bytes,
+            { depth, name ->
+                val visitor = userCallback {
+                    if (depth == 0) root(name) else visitors.last()?.child(name)
+                }
+                visitors.add(visitor)
+                visitor != null
+            },
+            { _, _, _ -> true },
+            { name, line ->
+                if (issues.size >= 1024) throw BudgetExceeded(Limit.NODES)
+                issues += ParseIssue(IssueKind.MALFORMED, "Invalid ${name.local} at line $line")
+            },
+            { userCallback { checkCancelled() } },
+            visitors,
+            null,
+            validateStringPool,
+        )
+    }
+
     internal suspend fun decode(
         bytes: ByteArray,
         readAttributes: (Int, XmlName) -> Boolean,
@@ -87,45 +151,64 @@ object BinaryXml {
         invalidValue: ((XmlName, Long) -> Unit)?,
         onEvent: (XmlEvent) -> Unit,
     ) {
+        val context = currentCoroutineContext()
+        decodeBytes(bytes, readAttributes, include, invalidValue, { context.ensureActive() }, null, onEvent)
+    }
+
+    private fun decodeBytes(
+        bytes: ByteArray,
+        readAttributes: (Int, XmlName) -> Boolean,
+        include: (Int, XmlName, XmlName) -> Boolean,
+        invalidValue: ((XmlName, Long) -> Unit)?,
+        checkCancelled: () -> Unit,
+        visitors: MutableList<XmlElementVisitor?>?,
+        onEvent: ((XmlEvent) -> Unit)?,
+        validateStringPool: Boolean = false,
+    ) {
         if (bytes.size > 16 * 1024 * 1024) throw BudgetExceeded(Limit.WINDOW)
-        val input = bytes.binaryInput()
-        val root = Chunk.read(input, 0, bytes.size.toLong())
-        require(root.type == 3 && root.size == bytes.size.toLong()) { "Invalid binary XML header" }
+        val input = BinaryReader(bytes)
+        require(input.readU16Le() == 3)
+        val rootSize = input.readU16Le()
+        require(rootSize >= 8 && input.readU32Le() == bytes.size.toLong()) { "Invalid binary XML header" }
+        input.seek(rootSize)
         val stack = mutableListOf<XmlName>()
         val namespaces = mutableListOf<XmlEvent.Namespace>()
-        val context = currentCoroutineContext()
-        var pool: StringPool? = null
+        var pool: XmlStringPool? = null
         var resourceMap: BinaryReader? = null
         var seenRoot = false
-        var cursor = root.body
         var nodes = 0
-        while (cursor < root.end) {
-            context.ensureActive()
-            val chunk = Chunk.read(input, cursor, root.end)
-            cursor = chunk.end
+        while (input.remaining > 0) {
+            checkCancelled()
+            val start = input.position
+            val type = input.readU16Le()
+            val header = input.readU16Le()
+            val size = input.readU32Le().checkedInt()
+            require(header >= 8 && size in header..(input.size - start)) { "Invalid chunk bounds at $start" }
+            input.seek(start + size)
             if (++nodes > 262144) throw BudgetExceeded(Limit.NODES)
-            when (chunk.type) {
+            when (type) {
                 1 -> {
                     require(pool == null && !seenRoot)
-                    pool = StringPool.read(chunk)
+                    pool = XmlStringPool(input.windowAt(start, size), header, checkCancelled)
+                    if (validateStringPool) pool.checkBounds()
                 }
                 0x180 -> {
                     require(!seenRoot && resourceMap == null)
-                    val length = (chunk.end - chunk.body).checkedInt()
+                    val length = size - header
                     require(length % 4 == 0 && length / 4 <= requireNotNull(pool).count)
-                    resourceMap = input.read(chunk.body, length)
+                    resourceMap = input.windowAt(start + header, length)
                 }
                 in 0x100..0x104 -> {
                     val strings = requireNotNull(pool)
-                    require(chunk.headerSize >= 16)
-                    val line = chunk.read(8, 4).readU32Le()
-                    val body = input.read(chunk.body, (chunk.end - chunk.body).checkedInt())
+                    require(header >= 16)
+                    val line = input.u32At(start + 8)
+                    val body = input.windowAt(start + header, size - header)
                     val depth = stack.size
-                    when (chunk.type) {
+                    when (type) {
                         0x100, 0x101 -> {
                             val prefix = strings.optional(body.readU32Le())
                             val uri = strings.get(body.readU32Le())
-                            val event = XmlEvent.Namespace(prefix, uri, chunk.type == 0x100, depth, line)
+                            val event = XmlEvent.Namespace(prefix, uri, type == 0x100, depth, line)
                             if (event.opening) {
                                 if (namespaces.size >= 1024) throw BudgetExceeded(Limit.DEPTH)
                                 namespaces.add(event)
@@ -133,7 +216,7 @@ object BinaryXml {
                                 val start = requireNotNull(namespaces.removeLastOrNull())
                                 require(start.depth == depth && start.prefix == prefix && start.uri == uri)
                             }
-                            onEvent(event)
+                            onEvent?.invoke(event)
                         }
                         0x102 -> {
                             if (depth >= 256) throw BudgetExceeded(Limit.DEPTH)
@@ -147,64 +230,100 @@ object BinaryXml {
                             body.seek(start)
                             // Structural checks above still apply to unrequested elements.
                             val selected = if (readAttributes(depth, name)) count else 0
-                            val attrs = if (selected == 0) emptyList() else buildList<XmlAttribute>(selected) {
-                                repeat(selected) { i ->
-                                    if (i % 128 == 0) context.ensureActive()
-                                    val field = body.readWindow(stride)
-                                    val ns = strings.optional(field.readU32Le())
-                                    val key = field.readU32Le()
-                                    val attr = XmlName(ns, strings.get(key))
-                                    if (include(depth, name, attr)) {
-                                        val report = if (depth == 0) null else invalidValue
-                                        val rawIndex = field.readU32Le()
-                                        val raw = try {
-                                            strings.optional(rawIndex)
-                                        } catch (e: Exception) {
-                                            if (report == null || !e.isXmlValueError()) throw e
-                                            report(attr, line)
-                                            null
-                                        }
-                                        val bits = field.valueBits(xmlAttribute = true)
-                                        val value = try {
-                                            bits.withText(strings)
-                                        } catch (e: Exception) {
-                                            if (report == null || !e.isXmlValueError()) throw e
-                                            report(attr, line)
-                                            // Keep the key and raw index even when the referenced string is missing.
-                                            bits
-                                        }
-                                        val id = resourceMap?.takeIf { key < it.size / 4 }?.run {
-                                            seek(key.toInt() * 4)
-                                            readU32Le().toInt()
-                                        }
-                                        add(XmlAttribute(attr, id, raw, value))
+                            val visitor = visitors?.last()
+                            val attrs = when {
+                                selected == 0 -> emptyList()
+                                visitor != null -> {
+                                    body.attributes(selected, stride, strings, resourceMap, depth, name, line, checkCancelled, include, invalidValue) {
+                                        userCallback { visitor.attribute(it) }
+                                    }
+                                    emptyList()
+                                }
+                                else -> buildList(selected) {
+                                    body.attributes(selected, stride, strings, resourceMap, depth, name, line, checkCancelled, include, invalidValue) {
+                                        add(it)
                                     }
                                 }
                             }
                             stack.add(name)
-                            onEvent(XmlEvent.Start(name, attrs, depth, line))
+                            onEvent?.invoke(XmlEvent.Start(name, attrs, depth, line))
                         }
                         0x103 -> {
                             val name = body.name(strings)
                             require(stack.removeLastOrNull() == name) { "Unbalanced element" }
-                            onEvent(XmlEvent.End(name, stack.size, line))
+                            visitors?.removeAt(visitors.lastIndex)?.let { userCallback { it.end() } }
+                            onEvent?.invoke(XmlEvent.End(name, stack.size, line))
                         }
                         0x104 -> {
-                            require(depth > 0)
-                            val text = strings.get(body.readU32Le())
-                            onEvent(XmlEvent.Text(text, body.typedValue(strings), depth, line))
+                            require(depth > 0 && body.size >= 12)
+                            if (onEvent != null) {
+                                val text = strings.get(body.readU32Le())
+                                onEvent(XmlEvent.Text(text, body.valueBits().xmlText(strings), depth, line))
+                            }
                         }
                     }
                 }
-                else -> throw UnsupportedOperationException("Unknown XML chunk ${chunk.type}")
+                else -> throw UnsupportedOperationException("Unknown XML chunk $type")
             }
         }
-        context.ensureActive()
+        checkCancelled()
         require(seenRoot && stack.isEmpty() && namespaces.isEmpty()) { "Incomplete binary XML" }
     }
 
-    private suspend fun BinaryReader.name(pool: StringPool) =
-        XmlName(pool.optional(readU32Le()), pool.get(readU32Le()))
+    private fun BinaryReader.attributes(
+        selected: Int,
+        stride: Int,
+        strings: XmlStringPool,
+        resourceMap: BinaryReader?,
+        depth: Int,
+        name: XmlName,
+        line: Long,
+        checkCancelled: () -> Unit,
+        include: (Int, XmlName, XmlName) -> Boolean,
+        invalidValue: ((XmlName, Long) -> Unit)?,
+        emit: (XmlAttribute) -> Unit,
+    ) {
+        repeat(selected) { i ->
+            if (i % 128 == 0) checkCancelled()
+            // The element already bounded the complete attribute array. Keep each value
+            // inside its own stride even when no new reader is allocated for it.
+            val next = position + stride
+            val ns = strings.optional(readU32Le())
+            val key = readU32Le()
+            val attr = strings.name(ns, key)
+            if (include(depth, name, attr)) {
+                val report = if (depth == 0) null else invalidValue
+                val rawIndex = readU32Le()
+                val raw = try {
+                    strings.optional(rawIndex)
+                } catch (e: Exception) {
+                    if (report == null || !e.isXmlValueError()) throw e
+                    report(attr, line)
+                    null
+                }
+                val bits = valueBits(xmlAttribute = true, available = stride - 12)
+                val value = try {
+                    bits.xmlText(strings)
+                } catch (e: Exception) {
+                    if (report == null || !e.isXmlValueError()) throw e
+                    report(attr, line)
+                    // Keep the key and raw index even when the referenced string is missing.
+                    bits
+                }
+                val id = if (resourceMap != null && key < resourceMap.size / 4) {
+                    resourceMap.u32At(key.toInt() * 4).toInt()
+                } else null
+                emit(XmlAttribute(attr, id, raw, value))
+            }
+            if (position != next) seek(next)
+        }
+    }
+
+    private fun AndroidValue.xmlText(pool: XmlStringPool) =
+        if (type == 3) copy(text = pool.get(data.toLong() and 0xffffffffL)) else this
+
+    private fun BinaryReader.name(pool: XmlStringPool) =
+        pool.name(pool.optional(readU32Le()), readU32Le())
 }
 
 private fun Exception.isXmlValueError() = this is IllegalArgumentException || this is CharacterCodingException

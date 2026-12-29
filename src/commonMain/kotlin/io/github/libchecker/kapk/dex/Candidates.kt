@@ -91,12 +91,16 @@ internal class Candidates(private val dex: DexAccess) {
         result
     }
 
-    suspend fun compile(query: DexScanQuery): List<Candidate> = buildList {
+    suspend fun compile(query: DexScanQuery, resolveAtUse: Boolean): List<Candidate> = buildList {
         val context = currentCoroutineContext()
         for ((group, alternatives) in query.groups) {
             for ((order, filter) in alternatives.withIndex()) {
                 context.ensureActive()
                 dex.charge()
+                if (resolveAtUse) {
+                    add(Candidate(group, order, filter, null, null, null))
+                    continue
+                }
                 val owner = filter.owner?.let { prefilter { ownerId(it) } }
                 if (owner == -1) continue
                 val stringIds = prefilter {

@@ -5,6 +5,7 @@ import io.github.libchecker.kapk.dex.DexAccess
 import io.github.libchecker.kapk.dex.DexCursor
 import io.github.libchecker.kapk.dex.DexReader
 import io.github.libchecker.kapk.dex.EncodedValues
+import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.zip.ZipFixture
 import io.github.libchecker.kapk.zip.patch
 import kotlinx.coroutines.test.runTest
@@ -121,17 +122,25 @@ class DexAnnotationsTest {
                 assertIs<ParseResult.Failure>(it.annotations())
             }
         }
-        suspend fun value(hex: String): DexValue? {
+        suspend fun value(hex: String, limits: DexLimits = DexLimits()): DexValue? {
             val raw = bytes + hex.hexToByteArray()
             val dataStart = bytes.binaryInput().read(108, 4).readU32Le()
             val data = raw.patch(32, raw.size.toLong()).patch(104, raw.size - dataStart)
             val reader = DexReader(data.binaryInput(), data.size.toLong())
-            val access = DexAccess(reader, reader.header(0), DexLimits())
+            val access = DexAccess(reader, reader.header(0), limits)
             return EncodedValues(access, DexCursor(access, bytes.size.toLong())).value()
         }
         assertEquals(DexValue.Null, value("1e"))
         assertEquals(DexValue.BooleanValue(false), value("1f"))
         assertEquals(DexValue.IntValue(-1), value("04ff"))
+        val ints = "1c0404800400047f240001"
+        assertEquals(
+            DexValue.ArrayValue(listOf(-128, 0, 127, 256).map { DexValue.IntValue(it) }),
+            value(ints, DexLimits(maxRecords = 9)),
+        )
+        assertFailsWith<BudgetExceeded> { value(ints, DexLimits(maxRecords = 8)) }
+        assertFailsWith<BudgetExceeded> { value(ints, DexLimits(maxValueDepth = 0)) }
+        assertFailsWith<IllegalArgumentException> { value("1c0204ff04") }
         assertEquals(DexValue.LongValue(Long.MIN_VALUE), value("e60000000000000080"))
         for (bad in listOf("3e", "5f", "1c80", "1cff7f", "01", "8400", "17ff", "1dff01", "e601")) {
             assertFailsWith<IllegalArgumentException>(bad) { value(bad) }

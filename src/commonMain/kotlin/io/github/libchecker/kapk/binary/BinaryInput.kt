@@ -11,6 +11,7 @@ internal fun interface BinaryInput {
 
 internal class MemoryInput(private val bytes: ByteArray, private val size: Int) : BinaryInput {
     fun cursor() = BinaryReader(bytes, 0, size)
+
     override suspend fun read(offset: Long, count: Int): BinaryReader {
         checkRange(size.toLong(), offset, count.toLong())
         return BinaryReader(bytes, offset.toInt(), count)
