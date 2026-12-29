@@ -3,7 +3,9 @@ package io.github.libchecker.kapk
 import io.github.libchecker.kapk.binary.BinaryInput
 import io.github.libchecker.kapk.binary.DexBuffer
 import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.InflateWorkspace
 import io.github.libchecker.kapk.io.Limit
+import io.github.libchecker.kapk.io.MAX_PACKED
 import io.github.libchecker.kapk.zip.AmbiguousEntry
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -87,14 +89,19 @@ private suspend fun ApkArchive.visitFiles(
     val context = currentCoroutineContext()
     // Only queries that require every DEX pre-size the workspace.
     var capacity = 0
+    var packed = 0
     if (exhaustive) for (entry in entries) {
         context.ensureActive()
         if (entry.isDeflated && entry.size <= options.maxBufferBytes) {
             capacity = maxOf(capacity, entry.size.toInt())
+            if (entry.compressedSize in 1..MAX_PACKED.toLong()) {
+                packed = maxOf(packed, entry.compressedSize.toInt())
+            }
         }
     }
     val queue = if (exhaustive) prefetch?.invoke(this, entries, capacity) else null
-    val buffer = DexBuffer(this, capacity)
+    val workspace = if (queue == null) InflateWorkspace(packed) else null
+    val buffer = DexBuffer(this, capacity, workspace)
     val issues = mutableListOf<ParseIssue>()
     var logical = 0
     var physical = 0
@@ -126,6 +133,7 @@ private suspend fun ApkArchive.visitFiles(
             }
         }
     } finally {
+        workspace?.close()
         queue?.close()
     }
     val summary = DexFilesVisited(physical, logical, stopped)

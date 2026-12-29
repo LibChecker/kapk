@@ -5,6 +5,7 @@ import io.github.libchecker.kapk.ApkArchive
 import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BoundedSource
 import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.InflateWorkspace
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.PageWindow
 import io.github.libchecker.kapk.io.checkRange
@@ -79,7 +80,11 @@ internal suspend fun ApkArchive.dexInput(entry: ApkEntry): BinaryInput =
     if (entry.method == 0) DexPageInput(zip.storedSource(entry)) else binaryInput(entry)
 
 /** One workspace per traversal. No array is shared with openDex or a concurrent query. */
-internal class DexBuffer(private val archive: ApkArchive, private val capacity: Int = 0) {
+internal class DexBuffer(
+    private val archive: ApkArchive,
+    private val capacity: Int = 0,
+    private val compressed: InflateWorkspace? = null,
+) {
     private var buffer: ByteArray? = null
 
     private fun workspace(size: Int): ByteArray {
@@ -104,7 +109,7 @@ internal class DexBuffer(private val archive: ApkArchive, private val capacity: 
         if (entry.size > archive.options.maxBufferBytes) throw BudgetExceeded(Limit.WINDOW)
         val size = entry.size.toInt()
         val output = workspace(size)
-        archive.zip.readDeflated(entry, output)
+        archive.zip.readDeflated(entry, output, compressed)
         return MemoryInput(output, size)
     }
 }

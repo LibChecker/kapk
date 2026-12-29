@@ -19,7 +19,8 @@ internal interface BoundedSource {
     suspend fun window(offset: Long, count: Int): BinaryReader
     suspend fun inflateTo(offset: Long, count: Long, prefix: Boolean = false, emit: suspend (ByteArray) -> Unit)
     suspend fun inflateInto(
-        offset: Long, count: Long, bytes: ByteArray, length: Int, consume: (Int, Int) -> Unit,
+        offset: Long, count: Long, bytes: ByteArray, length: Int,
+        workspace: InflateWorkspace? = null, consume: (Int, Int) -> Unit,
     ): Int
 }
 
@@ -29,6 +30,7 @@ internal class ReadSession(
     val budget: ReadBudget,
     private val pageSize: Int = minOf(64 * 1024, budget.maxWindowBytes),
     private val maxPages: Int = 8,
+    private val bulkLimit: Int = 0,
 ) : AutoCloseable {
     init {
         require(source.size >= 0 && pageSize in 1..budget.maxWindowBytes && maxPages > 0)
@@ -197,8 +199,10 @@ internal class ReadSession(
             }
         }
 
+        @OptIn(io.github.libchecker.kapk.spi.InternalDecoderApi::class)
         override suspend fun inflateInto(
-            offset: Long, count: Long, bytes: ByteArray, length: Int, consume: (Int, Int) -> Unit,
+            offset: Long, count: Long, bytes: ByteArray, length: Int,
+            workspace: InflateWorkspace?, consume: (Int, Int) -> Unit,
         ): Int {
             val context = currentCoroutineContext()
             val target = InflateTarget(bytes, length, { n ->
@@ -206,6 +210,12 @@ internal class ReadSession(
                 lock.withLock { budget.chargeOutput(n) }
             }, consume)
             reserve(offset, count)
+            if (workspace != null && bulkLimit > 0 && source is BufferedArchiveSource) {
+                workspace.tryInflate(source, base + offset, count, bytes, length, bulkLimit, budget, consume)?.let {
+                    context.ensureActive()
+                    return it
+                }
+            }
             source.inflateInto(base + offset, count, target)
             context.ensureActive()
             return target.written

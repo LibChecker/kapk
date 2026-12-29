@@ -90,7 +90,10 @@ object Apk {
         depth: Int = 0,
     ): ApkArchive {
         try {
-            val session = ReadSession(source, budget, pageSize = if (options.selective) 16384 else 65536)
+            val session = ReadSession(
+                source, budget, pageSize = if (options.selective) 16384 else 65536,
+                bulkLimit = if (depth == 0) options.maxBufferBytes else 0,
+            )
             val zip = ZipArchive.open(session.root, options.maxEntries, options.maxNameBytes)
             return ApkArchive(source, session, zip, options, depth)
         } catch (failure: Throwable) {
@@ -226,7 +229,7 @@ class ApkArchive internal constructor(
                 override fun close() = Unit
             }
         } else {
-            zip.readBytes(entry, options.maxBufferBytes).source()
+            zip.readBytes(entry, options.maxBufferBytes, bulk = false).source()
         }
         return Apk.openOwned(child, options, session.budget, depth + 1)
     }

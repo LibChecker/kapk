@@ -9,6 +9,7 @@ import io.github.libchecker.kapk.io.BlockInflater
 import io.github.libchecker.kapk.io.BlockReader
 import io.github.libchecker.kapk.io.BoundedSource
 import io.github.libchecker.kapk.io.BudgetExceeded
+import io.github.libchecker.kapk.io.InflateWorkspace
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.ReadRange
 import kotlinx.coroutines.currentCoroutineContext
@@ -219,12 +220,12 @@ internal class ZipArchive private constructor(
         return source.slice(dataOffset(entry, header), entry.size)
     }
 
-    suspend fun readBytes(entry: ApkEntry, limit: Int): ByteArray {
+    suspend fun readBytes(entry: ApkEntry, limit: Int, bulk: Boolean = true): ByteArray {
         require(entry.owner === owner && limit >= 0)
         if (entry.size > limit) throw BudgetExceeded(Limit.WINDOW)
         val result = ByteArray(entry.size.toInt())
         if (entry.isDeflated) {
-            readDeflated(entry, result)
+            (if (bulk) InflateWorkspace() else null).use { readDeflated(entry, result, it) }
             return result
         }
         if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
@@ -247,11 +248,11 @@ internal class ZipArchive private constructor(
     }
 
     /** The caller owns the array and may reuse it only after all consumers finish. */
-    suspend fun readDeflated(entry: ApkEntry, bytes: ByteArray) {
+    suspend fun readDeflated(entry: ApkEntry, bytes: ByteArray, workspace: InflateWorkspace?) {
         require(entry.owner === owner && entry.isDeflated && entry.size <= bytes.size)
         if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
         val checksum = crc32()
-        val count = source.inflateInto(dataOffset(entry), entry.compressedSize, bytes, entry.size.toInt()) { at, n ->
+        val count = source.inflateInto(dataOffset(entry), entry.compressedSize, bytes, entry.size.toInt(), workspace) { at, n ->
             checksum.update(bytes, at, n)
         }
         verify(entry, count.toLong(), checksum.value)

@@ -19,6 +19,20 @@ internal class ReadBudget(
 
     internal val lock = Mutex()
 
+    // At most one optional workspace per shared budget, including nested sessions.
+    val bulk = Mutex()
+
+    fun reserveOutput(count: Int): Boolean {
+        if (count > outputLeft) return false
+        chargeOutput(count)
+        return true
+    }
+
+    fun releaseOutput(unused: Int) {
+        require(unused >= 0)
+        outputLeft += unused
+    }
+
     var inputLeft = inputBytes
         private set
     var outputLeft = outputBytes
