@@ -43,6 +43,11 @@ internal class BinaryReader(
         return bytes.copyOfRange(index, index + count)
     }
 
+    fun readInto(destination: ByteArray, offset: Int, count: Int) {
+        val index = take(count)
+        bytes.copyInto(destination, offset, index, index + count)
+    }
+
     fun readUtf8(count: Int): String {
         val at = take(count)
         return bytes.decodeToString(at, at + count, throwOnInvalidSequence = true)

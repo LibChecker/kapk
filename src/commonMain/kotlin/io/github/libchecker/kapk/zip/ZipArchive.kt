@@ -227,11 +227,22 @@ internal class ZipArchive private constructor(
             readDeflated(entry, result)
             return result
         }
+        if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
+        if (!entry.isStored) throw UnsupportedOperationException("ZIP compression method ${entry.method}")
+        val data = storedSource(entry)
+        val crc = crc32()
+        val context = currentCoroutineContext()
         var cursor = 0
-        readTo(entry) {
-            it.copyInto(result, cursor)
-            cursor += it.size
+        // A page-aligned end avoids both cross-page windows and temporary callback arrays.
+        while (cursor < result.size) {
+            context.ensureActive()
+            val n = minOf(result.size - cursor, data.bytesInPage(cursor.toLong()))
+            data.window(cursor.toLong(), n).readInto(result, cursor, n)
+            crc.update(result, cursor, n)
+            cursor += n
         }
+        context.ensureActive()
+        verify(entry, cursor.toLong(), crc.value)
         return result
     }
 

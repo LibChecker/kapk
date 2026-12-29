@@ -40,6 +40,24 @@ class ZipArchiveTest {
     private val dex = "classes.dex".encodeToByteArray()
 
     @Test
+    fun storedReadCopiesUnalignedPagesAndChecksTheWholeEntry() = runTest {
+        val payload = ByteArray(1173) { (it * 17).toByte() }
+        val bytes = ZipFixture(Member(dex, payload = payload), Member(manifest, payload = byteArrayOf())).bytes
+        withZip(bytes) { zip ->
+            val index = zip.index()
+            val entry = index.find("classes.dex")!!
+            assertContentEquals(payload, zip.readBytes(entry, payload.size))
+            assertContentEquals(byteArrayOf(), zip.readBytes(index.find("AndroidManifest.xml")!!, 0))
+            bytes[zip.dataOffset(entry).toInt() + payload.lastIndex]++
+        }
+        withZip(bytes) { zip ->
+            val entry = zip.index().find("classes.dex")!!
+            val failure = assertFailsWith<ApkException> { zip.readBytes(entry, payload.size) }
+            assertEquals(IssueKind.INTEGRITY, failure.issue.kind)
+        }
+    }
+
+    @Test
     fun selectiveAndIndexedReadsPreserveDirectoryOrderAndOffsets() = runTest {
         val fixture = ZipFixture(Member(manifest), Member(dex, method = 8, flags = 8))
         withZip(fixture.bytes) { zip ->
