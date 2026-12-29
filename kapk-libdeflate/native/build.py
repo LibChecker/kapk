@@ -69,10 +69,36 @@ def jvm(dest, java_home):
         print('Built', target, lib.stat().st_size, flush=True)
 
 
+def static(dest, target):
+    dest.mkdir(parents=True, exist_ok=True)
+    triples = {
+        'mingwX64': 'x86_64-windows-gnu',
+        'linuxX64': 'x86_64-linux-gnu.2.19',
+        'linuxArm64': 'aarch64-linux-gnu.2.25',
+    }
+    apple = {
+        'macosArm64': ('macosx', 'arm64-apple-macos11'),
+        'iosArm64': ('iphoneos', 'arm64-apple-ios15'),
+        'iosSimulatorArm64': ('iphonesimulator', 'arm64-apple-ios15-simulator'),
+    }
+    if target in triples:
+        compiler = [zig(), 'cc', '-target', triples[target], '-g0']
+        archiver = [zig(), 'ar']
+    else:
+        sdk, triple = apple[target]
+        compiler = ['xcrun', '--sdk', sdk, 'clang', '-target', triple]
+        archiver = ['xcrun', 'ar']
+    obj = dest / 'decoder.o'
+    subprocess.run([*compiler, *common, '-DKAPK_STATIC', '-fPIC', '-c', src / 'decoder.c', '-o', obj], check=True)
+    subprocess.run([*archiver, 'rcs', dest / 'libkapk_deflate.a', obj], check=True)
+
+
 if __name__ == '__main__':
     mode, dest, *args = sys.argv[1:]
     if mode == 'android':
         android(Path(dest))
+    elif mode == 'static':
+        static(Path(dest), args[0])
     elif mode == 'jvm':
         jvm(Path(dest), args[0])
     else:

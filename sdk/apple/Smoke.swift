@@ -16,6 +16,14 @@ struct Smoke {
         let value = try await apk.resources.resolveString(id: 0x7f020001, locale: "fr", fallback: true)
         let label = try value.getOrThrow() as? String
         precondition(label == "Application")
+        #if KAPK_LIBDEFLATE
+        let large = try await Apk.shared.open(path: CommandLine.arguments[2], options: Apk.shared.defaultOptions)
+        defer { large.close() }
+        let entry = try await large.readEntry(name: "classes.dex")
+        _ = try entry.getOrThrow()
+        precondition(Libdeflate.shared.decodedEntries == 1)
+        print("Swift libdeflate count", Libdeflate.shared.decodedEntries)
+        #endif
         do {
             _ = try await Apk.shared.open(path: path + ".missing", options: Apk.shared.defaultOptions)
             fatalError("Expected an error for a missing file")

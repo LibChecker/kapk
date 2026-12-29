@@ -1,6 +1,9 @@
 /* kapk's private, interruptible raw DEFLATE adapter for libdeflate 1.27.
  * The matching patch only changes the decoder. See LICENSE-libdeflate. */
 #include "decoder.h"
+#ifdef KAPK_STATIC
+#include "kapk_license.h"
+#endif
 #include <stddef.h>
 
 #define KAPK_EMBEDDED

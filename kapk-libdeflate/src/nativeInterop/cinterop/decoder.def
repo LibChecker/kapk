@@ -1,0 +1,3 @@
+headers = decoder.h
+headerFilter = decoder.h
+package = io.github.libchecker.kapk.libdeflate.c

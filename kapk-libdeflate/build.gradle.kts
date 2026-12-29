@@ -1,5 +1,6 @@
 @file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
 
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 import com.android.build.api.variant.KotlinMultiplatformAndroidComponentsExtension
 
 plugins {
@@ -14,6 +15,7 @@ version = rootProject.version
 val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
 val prepareDecoder = tasks.register<Exec>("prepareDecoder") {
     inputs.files("native/prepare.py", "native/progress.patch")
+    inputs.file("src/commonMain/resources/META-INF/LICENSE-libdeflate")
     outputs.dir(layout.buildDirectory.dir("libdeflate-1.27"))
     commandLine(python, "native/prepare.py")
 }
@@ -57,8 +59,49 @@ kotlin {
         optimization.consumerKeepRules.files.add(file("consumer-rules.pro"))
     }
     jvm()
+    js {
+        useEsModules()
+        browser { testTask { useKarma { useChromeHeadless() } } }
+    }
+    wasmJs {
+        browser { testTask { useKarma { useChromeHeadless() } } }
+    }
+    val apple = XCFramework("Kapk")
+    val device = iosArm64()
+    val simulator = iosSimulatorArm64()
+    listOf(device, simulator).forEach { target ->
+        target.binaries.framework {
+            baseName = "Kapk"
+            isStatic = true
+            binaryOption("bundleId", "io.github.libchecker.kapk")
+            export(project(":"))
+            apple.add(this)
+        }
+    }
+    listOf(macosArm64(), device, simulator, linuxArm64(), linuxX64(), mingwX64()).forEach { target ->
+        val id = target.name
+        val directory = layout.buildDirectory.dir("static/$id")
+        val buildDecoder = tasks.register<Exec>("buildDecoder" + id.replaceFirstChar { it.uppercase() }) {
+            inputs.files(prepareDecoder)
+            inputs.dir("native")
+            outputs.dir(directory)
+            commandLine(python, "native/build.py", "static", directory.get().asFile, id)
+        }
+        val binding = target.compilations.getByName("main").cinterops.create("decoder") {
+            includeDirs("native")
+            extraOpts("-libraryPath", directory.get().asFile.absolutePath, "-staticLibrary", "libkapk_deflate.a")
+        }
+        tasks.named(binding.interopProcessingTaskName) {
+            inputs.files(buildDecoder)
+        }
+    }
     applyDefaultHierarchyTemplate {
         common {
+            group("native") { withNative() }
+            group("web") {
+                withJs()
+                withWasmJs()
+            }
             group("java") {
                 withJvm()
                 withCompilations { it.target.name == "android" }

@@ -1,5 +1,6 @@
 """Fetch one immutable upstream revision and apply the audited progress patch."""
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tarfile
@@ -21,3 +22,9 @@ subprocess.run(['git', 'apply', '--unidiff-zero', root / 'native/progress.patch'
                cwd=source, check=True)
 if 'kapk_due' not in (source / 'lib/decompress_template.h').read_text():
     raise SystemExit('Patch was not applied')
+
+# Native KLIBs don't carry JVM-style resources. Embed the license in the object
+# file too, including when clients link the standalone static Apple framework.
+license_text = (root / 'src/commonMain/resources/META-INF/LICENSE-libdeflate').read_text()
+(source / 'kapk_license.h').write_text(
+    '__attribute__((used)) static const char kapk_notice[] = ' + json.dumps(license_text) + ';\n')
