@@ -191,7 +191,7 @@ internal class ReadSession(
                     consume(BlockReader { block ->
                         context.ensureActive()
                         val n = reader.read(block)
-                        lock.withLock { budget.chargeOutput(n) }
+                        budget.chargeOutput(n)
                         context.ensureActive()
                         n
                     })
@@ -207,7 +207,7 @@ internal class ReadSession(
             val context = currentCoroutineContext()
             val target = InflateTarget(bytes, length, { n ->
                 context.ensureActive()
-                lock.withLock { budget.chargeOutput(n) }
+                budget.chargeOutput(n)
             }, consume)
             reserve(offset, count)
             if (workspace != null && bulkLimit > 0 && source is BufferedArchiveSource) {
@@ -226,7 +226,7 @@ internal class ReadSession(
             reserve(offset, count)
             val deliver: suspend (ByteArray) -> Unit = { chunk ->
                 context.ensureActive()
-                lock.withLock { budget.chargeOutput(chunk.size) }
+                budget.chargeOutput(chunk.size)
                 emit(chunk)
             }
             if (prefix && source is RangeSource) source.inflatePrefix(base + offset, count, deliver)

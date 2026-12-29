@@ -1,12 +1,15 @@
 package io.github.libchecker.kapk.io
 
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.sync.Mutex
 
 internal enum class Limit { INPUT, OUTPUT, WINDOW, DEPTH, ENTRIES, NAMES, STRINGS, NODES, CODE, INDEX }
 
 internal class BudgetExceeded(val limit: Limit) : Exception("Read limit exceeded: $limit")
 
-/** One budget per read session. Counters are updated under the session lock. */
+/** Input and pages share a mutex. Output can be settled even by an already cancelled caller. */
+@OptIn(ExperimentalAtomicApi::class)
 internal class ReadBudget(
     inputBytes: Long,
     outputBytes: Long,
@@ -23,20 +26,26 @@ internal class ReadBudget(
     val bulk = Mutex()
 
     fun reserveOutput(count: Int): Boolean {
-        if (count > outputLeft) return false
-        chargeOutput(count)
-        return true
+        require(count >= 0)
+        while (true) {
+            val remaining = outputLeft
+            if (count > remaining) return false
+            if (output.compareAndSet(remaining, remaining - count)) return true
+        }
     }
 
     fun releaseOutput(unused: Int) {
         require(unused >= 0)
-        outputLeft += unused
+        while (true) {
+            val remaining = outputLeft
+            if (output.compareAndSet(remaining, remaining + unused)) return
+        }
     }
 
     var inputLeft = inputBytes
         private set
-    var outputLeft = outputBytes
-        private set
+    private val output = AtomicLong(outputBytes)
+    val outputLeft: Long get() = output.load()
 
     fun reserveInput(count: Long) {
         require(count >= 0)
@@ -46,10 +55,12 @@ internal class ReadBudget(
 
     fun chargeOutput(count: Int) {
         require(count >= 0)
-        if (count > outputLeft) {
-            outputLeft = 0
-            throw BudgetExceeded(Limit.OUTPUT)
+        while (true) {
+            val remaining = outputLeft
+            if (output.compareAndSet(remaining, (remaining - count).coerceAtLeast(0L))) {
+                if (remaining < count) throw BudgetExceeded(Limit.OUTPUT)
+                return
+            }
         }
-        outputLeft -= count
     }
 }

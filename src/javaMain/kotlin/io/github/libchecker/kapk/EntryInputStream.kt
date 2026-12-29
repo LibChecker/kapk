@@ -10,7 +10,6 @@ import java.nio.charset.Charset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.withLock
 
 /** Decode only otherwise undecodable names. Unicode extra fields and valid UTF-8 take precedence. */
 fun ApkEntry.nameOrDecode(fallback: Charset): String = nameOrElse { String(it, fallback) }
@@ -58,7 +57,7 @@ private class EntryInputStream(private val reader: ApkEntryReader) : InputStream
     }
 }
 
-/** Block only on compressed input or a contended budget. Never expose uncharged output. */
+/** Block only on compressed input. Never expose uncharged output. */
 private class DeflatedStream(private val archive: ApkArchive, private val entry: ApkEntry) : InputStream() {
     private val output = ByteArray(8192)
     private var position = 0
@@ -91,16 +90,7 @@ private class DeflatedStream(private val archive: ApkArchive, private val entry:
                 eof = true
                 return false
             }
-            val budget = archive.session.budget
-            if (budget.lock.tryLock()) {
-                try {
-                    budget.chargeOutput(n)
-                } finally {
-                    budget.lock.unlock()
-                }
-            } else {
-                runBlocking { budget.lock.withLock { budget.chargeOutput(n) } }
-            }
+            archive.session.budget.chargeOutput(n)
             require(n <= entry.size - delivered) { "ZIP entry exceeds declared size" }
             crc.update(output, 0, n)
             delivered += n

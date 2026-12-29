@@ -37,7 +37,7 @@ class BulkInflationTest {
         val budget = ReadBudget(0, length + 1L)
         var delivered = 0
         val backend = DeflateBackendV1 { bytes, n, dst, size, cancelled ->
-            assertEquals(0L, budget.outputLeft)
+            assertEquals(1L, budget.outputLeft)
             assertFalse(cancelled())
             assertEquals(16, n)
             assertEquals(length, size)
@@ -91,6 +91,21 @@ class BulkInflationTest {
         assertEquals(length * 2L - 77 - 8192 - 1, budget.outputLeft)
         workspace.close()
         assertEquals(4, source.reads)
+    }
+
+    @Test fun aSuccessfulReadLeavesTheLastByteForAnotherConsumer() = runTest {
+        val budget = ReadBudget(0, length + 1L)
+        val out = ByteArray(length)
+        InflateWorkspace().use { workspace ->
+            val n = workspace.tryInflate(Input(), 3, 16, out, length, Int.MAX_VALUE, budget, { _, _ -> }) {
+                DeflateBackendV1 { _, _, _, count, _ ->
+                    budget.chargeOutput(1)
+                    count
+                }
+            }
+            assertEquals(length, n)
+            assertEquals(0L, budget.outputLeft)
+        }
     }
 
     @Test fun insufficientQuotaOrBusyWorkspaceFallsBackBeforeReading() = runTest {
