@@ -1,0 +1,73 @@
+--- a/lib/deflate_decompress.c
++++ b/lib/deflate_decompress.c
+@@ -65,2 +65,4 @@
+-#  define SAFETY_CHECK(expr)		if (unlikely(!(expr))) return LIBDEFLATE_BAD_DATA
+-#  define FASTLOOP_SAFETY_CHECK(expr)	if (unlikely(!(expr))) return FASTLOOP_BAD_DATA
++#  define SAFETY_CHECK(expr)		if (unlikely(!(expr))) goto bad_data
++#  define FASTLOOP_SAFETY_CHECK(expr)	do { \
++    if (unlikely(!(expr))) { ctx->out_next = out_next; return FASTLOOP_BAD_DATA; } \
++} while (0)
+@@ -923,0 +926 @@
++	struct kapk_progress progress;
+@@ -1039,0 +1043 @@
++#ifndef KAPK_EMBEDDED
+@@ -1143,0 +1148 @@
++#endif /* !KAPK_EMBEDDED */
+--- a/lib/decompress_template.h
++++ b/lib/decompress_template.h
+@@ -1437,0 +1438,4 @@
++	/* Empty blocks can consume CPU without making output progress. */
++	if (unlikely(++d->progress.blocks >= 128 ||
++		     kapk_due(&d->progress, in_next, out_next)))
++		SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
+@@ -1652,0 +1657,2 @@
++		if (unlikely(len >= KAPK_STEP))
++			SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
+@@ -1727 +1733,7 @@
+-	if (in_next < in_fastloop_end && out_next < out_fastloop_end) {
++	/* Shorten only the fast loop's existing stop pointers. No per-symbol
++	 * branch in its hot path. Keep the actual end and overrun fences. */
++	while (in_next < in_fastloop_end && out_next < out_fastloop_end) {
++		const u8 *slice_in = in_next + MIN(in_fastloop_end - in_next,
++						KAPK_STEP - FASTLOOP_MAX_BYTES_READ);
++		u8 *slice_out = out_next + MIN(out_fastloop_end - out_next,
++						KAPK_STEP - FASTLOOP_MAX_BYTES_WRITTEN);
+@@ -1738,6 +1750,2 @@
+-			u8 * const checked_end =
+-				(out_fastloop_end - (u8 *)out >
+-				 DEFLATE_MAX_MATCH_OFFSET) ?
+-				(u8 *)out + DEFLATE_MAX_MATCH_OFFSET :
+-				out_fastloop_end;
+-
++			if (slice_out - (const u8 *)out > DEFLATE_MAX_MATCH_OFFSET)
++				slice_out = (u8 *)out + DEFLATE_MAX_MATCH_OFFSET;
+@@ -1745,7 +1753,4 @@
+-					d, &ctx, in_fastloop_end, checked_end,
+-					litlen_tablemask);
+-			SAFETY_CHECK(res != FASTLOOP_BAD_DATA);
+-			if (res == FASTLOOP_BLOCK_DONE ||
+-			    ctx.in_next >= in_fastloop_end ||
+-			    ctx.out_next >= out_fastloop_end)
+-				goto fastloop_done;
++					d, &ctx, slice_in, slice_out, litlen_tablemask);
++		} else {
++			res = ADD_SUFFIX(decompress_fastloop_unchecked)(
++					d, &ctx, slice_in, slice_out, litlen_tablemask);
+@@ -1753,5 +1757,0 @@
+-		res = ADD_SUFFIX(decompress_fastloop_unchecked)(
+-				d, &ctx, in_fastloop_end, out_fastloop_end,
+-				litlen_tablemask);
+-		ASSERT(res != FASTLOOP_BAD_DATA);
+-fastloop_done:
+@@ -1759,0 +1760,3 @@
++		SAFETY_CHECK(res != FASTLOOP_BAD_DATA);
++		if (unlikely(kapk_due(&d->progress, in_next, out_next)))
++			SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
+@@ -1777,0 +1781,2 @@
++		if (unlikely(kapk_due(&d->progress, in_next, out_next)))
++			SAFETY_CHECK(!kapk_poll(&d->progress, in_next, out_next));
+@@ -1892,0 +1898,4 @@
++
++bad_data:
++	*actual_out_nbytes_ret = out_next - (u8 *)out;
++	return LIBDEFLATE_BAD_DATA;
