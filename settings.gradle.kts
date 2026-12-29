@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "kapk"
+
+include(":kapk-libdeflate")
