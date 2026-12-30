@@ -176,7 +176,7 @@ latency on this compressed entry. Streaming saved about
 
 ### R8 size for the same consumer
 
-Run `python3 benchmarks/r8_size.py --dex --scan --overview` after
+Run `python3 benchmarks/r8_size.py --dex --scan --overview --min-api 26` after
 `:assembleAndroidMain`. R8 9.5.29 targeted API 26 in release mode. These
 figures compare the core AAR in 0.2.2 (`0020cd8`) and 0.2.3, using identical
 Java entry points. Values are bytes for the whole sample consumer.

@@ -24,12 +24,14 @@ abstract class BuildJni : Exec() {
     @get:OutputDirectory abstract val libraries: DirectoryProperty
 }
 
+val androidMinSdk = 24
 val androidBinaries = tasks.register<BuildJni>("androidBinaries") {
     dependsOn(prepareDecoder)
     inputs.dir("native")
     inputs.files(prepareDecoder)
+    inputs.property("minSdk", androidMinSdk)
     libraries.set(layout.buildDirectory.dir("generated/androidJni"))
-    commandLine(python, "native/build.py", "android", libraries.get().asFile)
+    commandLine(python, "native/build.py", "android", libraries.get().asFile, androidMinSdk.toString())
 }
 
 val jvmBinaries = tasks.register<Exec>("jvmBinaries") {
@@ -54,7 +56,7 @@ kotlin {
     android {
         namespace = "io.github.libchecker.kapk.libdeflate"
         compileSdk = 36
-        minSdk = 26
+        minSdk = androidMinSdk
         compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         optimization.consumerKeepRules.files.add(file("consumer-rules.pro"))
     }
