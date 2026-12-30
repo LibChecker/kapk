@@ -145,7 +145,7 @@ kotlin {
                     implementation("com.jakewharton.timber:timber:5.0.1")
                     implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0")
                     implementation("org.apache.commons:commons-compress:1.28.0")
-                    implementation("org.slf4j:slf4j-api:2.0.12")
+                    implementation("org.slf4j:slf4j-api:2.0.20")
                 }
             }
         }
