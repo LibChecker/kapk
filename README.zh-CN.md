@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.4](https://img.shields.io/badge/GitHub_Packages-0.2.4-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.5](https://img.shields.io/badge/GitHub_Packages-0.2.5-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 [English](README.md)｜**简体中文**
@@ -49,7 +49,7 @@ Kotlin Multiplatform 模块在 `commonMain` 中添加 kapk。
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.4")
+            implementation("io.github.libchecker:kapk:0.2.5")
         }
     }
 }
@@ -59,7 +59,7 @@ Android 或 JVM 模块在 `build.gradle.kts` 中使用相同的依赖坐标。
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.4")
+    implementation("io.github.libchecker:kapk:0.2.5")
 }
 ```
 
@@ -68,7 +68,7 @@ dependencies {
 如果需要完整读取压缩的 DEX 文件，在同一个依赖块中加入下面这一行，并保持两个模块的版本一致。`apk.scanDex(query)` 和 `apk.readEntry(name)` 等现有调用在满足条件时会自动使用 libdeflate。仅依赖核心库时，应用不会引入 libdeflate 的二进制文件。
 
 ```kotlin
-implementation("io.github.libchecker:kapk-libdeflate:0.2.4")
+implementation("io.github.libchecker:kapk-libdeflate:0.2.5")
 ```
 
 | 目标平台 | 扩展的工作方式 |
@@ -92,7 +92,7 @@ Android 和 JVM 会在首次符合条件的读取中查找扩展。原生库缺�
 
 开发时，在 `settings.gradle.kts` 中添加 `includeBuild("../kapk")`，并在模块中声明 `implementation("io.github.libchecker:kapk")`。这种方式无需 GitHub 凭据。
 
-[接入示例](samples/consumer/src/commonMain/kotlin/Example.kt)支持本地源码和已发布的依赖。在 kapk 仓库根目录执行 `./gradlew -p samples/consumer jvmTest` 即可测试本地源码。添加 `-PkapkVersion=0.2.4` 可改用已发布的模块，再添加 `-PkapkAccelerated` 可启用扩展。
+[接入示例](samples/consumer/src/commonMain/kotlin/Example.kt)支持本地源码和已发布的依赖。在 kapk 仓库根目录执行 `./gradlew -p samples/consumer jvmTest` 即可测试本地源码。添加 `-PkapkVersion=0.2.5` 可改用已发布的模块，再添加 `-PkapkAccelerated` 可启用扩展。
 
 ## 选择 API
 
@@ -106,6 +106,8 @@ Android 和 JVM 会在首次符合条件的读取中查找扩展。原生库缺�
 | 在同一作用域读取选定的拆分包 | `Apk.withSet(input, device) { set -> ... }` |
 | 解析其他读取器提供的二进制清单 | `ApkManifest.read(xml)` |
 | 遍历任意根元素的已编译 XML 资源 | `BinaryXml.visit(xml) { event -> ... }` |
+| 格式化已编译的 XML，可选语法标记 | `BinaryXml.format(xml)` 或 `BinaryXml.formatWithTokens(xml)` |
+| 读取 ELF 依赖或遍历符号 | `apk.elfNeeded(entry)` 或 `apk.visitElfSymbols(entry, visitor)` |
 | 读取根目录中的 DEX 文件头且不保留目录索引 | `Apk.open(input, ApkOptions(selective = true)).use { it.dexFiles() }` |
 | 遍历类定义，无需缓冲整个 DEX | `apk.visitDexClasses { file, ordinal, descriptor -> ... }` |
 | 检查 DEX 指令和引用 ID | `apk.openDex()` 或 `Dex.tryOpen(bytes)` |
@@ -348,6 +350,21 @@ BinaryXml.visit(xmlBytes) { event ->
 }
 ```
 
+### 格式化 XML
+
+从 0.2.5 开始，`BinaryXml.format(xmlBytes)` 返回可读文本，`BinaryXml.formatWithTokens(xmlBytes)` 还会返回按位置排序的语法标记。标记使用转义后文本的 UTF-16 左闭右开区间，颜色由调用方指定。
+
+```kotlin
+val xml = BinaryXml.formatWithTokens(xmlBytes).getOrThrow()
+for (token in xml.tokens) {
+    println(token.kind to xml.text.substring(token.start, token.endExclusive))
+}
+```
+
+每份文档创建一个 `XmlFormatter`，可传给 `visitChecked` 的 `onEvent` 参数，也可通过 `namespace`、`start`、`text`、`comment` 和 `end` 手动输入事件，再调用 `finish()`。传入的属性值无需预先转义。空标签也需要对应的结束事件。
+
+格式化器保留属性顺序和混合内容中的空白，默认使用四个空格缩进。无法恢复编译时丢失的注释和原始拼写，未解析的资源引用保留数字 ID。`XmlFormatLimits` 默认限制输出为 8,388,608 个 UTF-16 代码单元和 262,144 个标记。属性问题可能产生 `Partial`，接受部分结果前请检查 `issues`。
+
 ## 检查 APK 集合
 
 `ApkSet.borrow(base, splits)` 接收已打开的归档，检查包名、版本号、拆分包名称和依赖关系。使用集合期间请保持归档打开，结束后由调用方关闭。查找资源时，所有成员中精确匹配语言区域的值都优先于不带限定符的值。
@@ -439,6 +456,28 @@ for (entry in libs) {
 `elfLayout` 接收路径或 `ApkEntry`，读取 ELF 文件头和程序头中的 `PT_LOAD` 等布局信息，跳过依赖字符串和注记。未压缩条目按页读取。对于压缩条目，解压到所需头部位置的前缀必须能放入 `maxBufferBytes` 限定的缓冲区。自定义数据源还要求整个压缩输入不超过这一上限。若程序头数量采用扩展编码，可能还需读到首个节头。
 
 `minLoadAlignment` 表示最小的 `p_align`，`loadAligned16KiB` 还会检查文件偏移与虚拟地址是否满足对齐关系。没有加载段时，两者均为 null。对压缩条目，`storedDataOffset`、`zipAlignment` 和 `zipAligned16KiB` 均为 null。要读取选中条目的完整 ELF 信息，包括依赖和构建 ID，请使用 `apk.elf(entry)`。
+
+### 按需读取 ELF 详情
+
+从 0.2.5 开始，可以通过 `Elf.needed(bytes)` 或 `apk.elfNeeded(entry)` 读取按原顺序排列的依赖名称字节，保留重复项并跳过 NOTE。用 `Elf.visitSymbols(bytes, visitor)` 或 `apk.visitElfSymbols(entry, visitor)` 逐条遍历静态和动态符号表。
+
+```kotlin
+val visitor = object : ElfSymbolVisitor {
+    override fun namePrefixes() = listOf("example_", "plugin_")
+    override fun symbol(symbol: ElfSymbol): Boolean {
+        if (symbol.defined) println(symbol.name)
+        return true
+    }
+}
+val summary = apk.visitElfSymbols(entry, visitor).getOrThrow()
+println(summary.hasStaticTable)
+```
+
+默认接收全部符号。多个前缀按或匹配，未命中的名称仍校验边界、编码和终止符，并计入预算。重写 `table` 可选择遍历、跳过或停止。提前停止时，尚未确认的静态表存在性为 null。查询失败时应丢弃已收集的符号。
+
+`Elf.withDetails(bytes)` 和 `apk.withElfDetails(entry)` 允许在作用域中顺序查询布局、依赖和符号。独立文件和未压缩条目按页读取，压缩条目在 `maxBufferBytes` 范围内解压一次。对于大文件，本地调用方可用 `apk.stageElf(entry, path)` 写入私有目录中的新文件，再调用 `Elf.withDetails(path)`。成功、失败或取消后都应由调用方清理临时文件。
+
+严格布局查询保持原有校验。显式使用 `Elf.recoverLayout(bytes)` 或 `apk.recoverElfLayout(entry)` 可以在程序头表损坏时保留已验证的加载段。部分结果的最小对齐值仅适用于已确认的段。
 
 ### 按需读取 DEX 数据
 
@@ -604,6 +643,8 @@ Android 和 JVM 默认使用 `Inflater`，Kotlin/Native 使用 zlib，浏览器 
 测试使用同一组四个 APK，设备为运行 Android 17 的 Pixel 9a 和配备 **Apple M2 Pro** 芯片的 Mac。所有 macOS 测试都在同一台 Mac 上运行，覆盖 OpenJDK 17、Kotlin/Native 和无头 Chrome。
 
 测试时文件缓存已预热。每次重新打开归档的测试都计入打开和关闭归档的时间。P50 表示中位数，P95 表示第 95 百分位数。每行对应一个 APK，破折号表示该项未测量。
+
+**kapk 0.2.5**　[编译 XML 与 ELF 详情](benchmarks/market/elf/README.md)
 
 **kapk 0.2.4**　[ZIP 查询与 ELF 布局](#zip-查询与-elf-布局)
 

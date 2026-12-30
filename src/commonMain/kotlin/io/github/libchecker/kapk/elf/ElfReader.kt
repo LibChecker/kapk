@@ -3,9 +3,10 @@ package io.github.libchecker.kapk.elf
 import io.github.libchecker.kapk.ElfInfo
 import io.github.libchecker.kapk.ElfLayout
 import io.github.libchecker.kapk.LoadSegment
+import io.github.libchecker.kapk.ParseIssue
+import io.github.libchecker.kapk.asIssue
 import io.github.libchecker.kapk.binary.BinaryInput
 import io.github.libchecker.kapk.binary.checkedInt
-import io.github.libchecker.kapk.io.BinaryReader
 import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.checkRange
@@ -13,11 +14,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Uses program headers only, including on stripped shared objects. */
-internal class ElfReader(private val input: BinaryInput, private val size: Long) {
-    private var little = true
-    private var wide = true
-    private var type = 0
-    private var machine = 0
+internal class ElfReader(private val header: ElfHeader) {
+    constructor(input: BinaryInput, size: Long) : this(ElfHeader(input, size))
+
+    private val input get() = header.input
+    private val size get() = header.size
+    private val wide get() = header.wide
+
     private val loads = mutableListOf<LoadSegment>()
     private var dynamic: Range? = null
     private var buildId: String? = null
@@ -28,91 +31,83 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
 
     private data class Range(val start: Long, val length: Long)
 
-    private fun BinaryReader.u16(): Int =
-        if (little) readU16Le() else (readU8() shl 8) or readU8()
-
-    private fun BinaryReader.u32(): Long =
-        if (little) readU32Le() else (u16().toLong() shl 16) or u16().toLong()
-
-    private fun BinaryReader.word(): Long {
-        if (!wide) return u32()
-        if (little) return readOffsetLe()
-        val high = u32()
-        require(high <= Int.MAX_VALUE) { "ELF value outside signed range" }
-        return (high shl 32) or u32()
-    }
-
     suspend fun read(): ElfInfo {
         readHeaders(layoutOnly = false)
         dynamic?.let { dependencies(it) }
-        return ElfInfo(if (wide) 64 else 32, little, type, machine, loads, soname, needed, buildId)
+        return ElfInfo(if (wide) 64 else 32, header.little, header.type, header.machine, loads, soname, needed, buildId)
     }
 
-    suspend fun layout(storedDataOffset: Long?): ElfLayout {
-        readHeaders(layoutOnly = true)
-        return ElfLayout(if (wide) 64 else 32, little, type, machine, loads, storedDataOffset)
+    suspend fun readNeeded(): List<ByteArray> {
+        readHeaders(layoutOnly = false, includeNotes = false)
+        val raw = mutableListOf<ByteArray>()
+        dynamic?.let { dependencies(it, raw) }
+        return raw
     }
 
-    private suspend fun readHeaders(layoutOnly: Boolean) {
-        val ident = input.read(0, 16)
-        require(ident.readU32Le() == 0x464c457fL) { "Invalid ELF magic" }
-        val elfClass = ident.readU8()
-        val encoding = ident.readU8()
-        require(elfClass in 1..2 && encoding in 1..2 && ident.readU8() == 1)
-        wide = elfClass == 2
-        little = encoding == 1
+    suspend fun layout(storedDataOffset: Long?, recovery: MutableList<ParseIssue>? = null): ElfLayout {
+        readHeaders(layoutOnly = true, recovery = recovery)
+        return ElfLayout(if (wide) 64 else 32, header.little, header.type, header.machine, loads, storedDataOffset)
+    }
+
+    private suspend fun readHeaders(
+        layoutOnly: Boolean, includeNotes: Boolean = true, recovery: MutableList<ParseIssue>? = null,
+    ) = with(header) {
+        load()
+        var count = header.count
         val headerSize = if (wide) 64 else 52
-        val header = input.read(16, headerSize - 16)
-        type = header.u16()
-        machine = header.u16()
-        require(header.u32() == 1L)
-        header.skip(if (wide) 8 else 4)
-        val phoff = header.word()
-        val shoff = header.word()
-        header.skip(4)
-        require(header.u16() == headerSize)
-        val stride = header.u16()
-        var count = header.u16()
         if (count == 0xffff) {
-            val shsize = header.u16()
             require(shoff >= headerSize && shsize >= if (wide) 64 else 40)
             checkRange(size, shoff, shsize.toLong())
             count = input.read(shoff + if (wide) 44 else 28, 4).u32().checkedInt()
         }
         if (count > 65536) throw BudgetExceeded(Limit.ENTRIES)
         if (count > 0) require(phoff >= headerSize && stride >= if (wide) 56 else 32)
-        checkRange(size, phoff, count.toLong() * stride)
+        val truncated = recovery != null && phoff in 0..size && count.toLong() * stride > size - phoff
+        if (truncated) count = ((size - phoff) / stride).toInt()
+        else checkRange(size, phoff, count.toLong() * stride)
         val context = currentCoroutineContext()
         repeat(count) { i ->
             context.ensureActive()
             val fields = input.read(phoff + i.toLong() * stride, if (wide) 56 else 32)
             val kind = fields.u32()
-            if (kind != 1L && (layoutOnly || kind != 2L && kind != 4L)) return@repeat
-            var flags = if (wide) fields.u32().toInt() else 0
-            val offset = fields.word()
-            val address = fields.word()
-            fields.skip(if (wide) 8 else 4)
-            val fileSize = fields.word()
-            val memSize = fields.word()
-            if (!wide) flags = fields.u32().toInt()
-            val align = fields.word()
-            checkRange(size, offset, fileSize)
-            when (kind) {
-                1L -> {
-                    require(fileSize <= memSize && address <= Long.MAX_VALUE - memSize)
-                    require(align == 0L || (align and (align - 1)) == 0L)
-                    loads += LoadSegment(offset, address, fileSize, memSize, flags, align)
+            if (kind != 1L && (layoutOnly || kind != 2L && (!includeNotes || kind != 4L))) return@repeat
+            try {
+                var flags = if (wide) fields.u32().toInt() else 0
+                val offset = fields.word()
+                val address = fields.word()
+                fields.skip(if (wide) 8 else 4)
+                val fileSize = fields.word()
+                val memSize = fields.word()
+                if (!wide) flags = fields.u32().toInt()
+                val align = fields.word()
+                checkRange(size, offset, fileSize)
+                when (kind) {
+                    1L -> {
+                        require(fileSize <= memSize && address <= Long.MAX_VALUE - memSize)
+                        require(align == 0L || (align and (align - 1)) == 0L)
+                        loads += LoadSegment(offset, address, fileSize, memSize, flags, align)
+                    }
+                    2L -> {
+                        require(dynamic == null) { "Multiple dynamic segments" }
+                        dynamic = Range(offset, fileSize)
+                    }
+                    4L -> notes(offset, offset + fileSize)
                 }
-                2L -> {
-                    require(dynamic == null) { "Multiple dynamic segments" }
-                    dynamic = Range(offset, fileSize)
-                }
-                4L -> notes(offset, offset + fileSize)
+            } catch (e: IllegalArgumentException) {
+                if (recovery == null) throw e
+                if (recovery.size >= 1024) throw BudgetExceeded(Limit.NODES)
+                recovery.add(ParseIssue(e.asIssue().kind, "Invalid PT_LOAD at program header $i"))
             }
+        }
+        if (!recovery.isNullOrEmpty()) require(loads.isNotEmpty()) { "No valid PT_LOAD" }
+        if (truncated) {
+            val error = IllegalArgumentException("Truncated program header table")
+            if (loads.isEmpty()) throw error
+            requireNotNull(recovery).add(error.asIssue())
         }
     }
 
-    private suspend fun notes(start: Long, end: Long) {
+    private suspend fun notes(start: Long, end: Long) = with(header) {
         var at = start
         while (at < end) {
             currentCoroutineContext().ensureActive()
@@ -134,7 +129,7 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
         }
     }
 
-    private suspend fun dependencies(segment: Range) {
+    private suspend fun dependencies(segment: Range, raw: MutableList<ByteArray>? = null) = with(header) {
         val stride = if (wide) 16 else 8
         val count = segment.length / stride
         if (count > 65536) throw BudgetExceeded(Limit.ENTRIES)
@@ -154,22 +149,26 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
                 1L -> offsets.add(record.word())
                 5L -> address = record.word()
                 10L -> length = record.word()
-                14L -> name = record.word()
+                14L -> if (raw == null) name = record.word()
             }
         }
         require(terminated) { "Missing DT_NULL" }
-        if (name == null && offsets.isEmpty()) return
+        if (name == null && offsets.isEmpty()) return@with
         val va = requireNotNull(address)
         val bytes = requireNotNull(length)
         val load = requireNotNull(loads.firstOrNull {
             va >= it.virtualAddress && va - it.virtualAddress <= it.fileSize - bytes
         }) { "String table outside file-backed PT_LOAD" }
         val start = load.offset + (va - load.virtualAddress)
-        name?.let { soname = string(start, bytes, it) }
-        for (offset in offsets) needed += string(start, bytes, offset)
+        name?.let { soname = string(start, bytes, it).decodeToString(throwOnInvalidSequence = true) }
+        for (offset in offsets) {
+            val encoded = string(start, bytes, offset)
+            if (raw == null) needed += encoded.decodeToString(throwOnInvalidSequence = true)
+            else raw.add(encoded)
+        }
     }
 
-    private suspend fun string(start: Long, bytes: Long, relative: Long): String {
+    private suspend fun string(start: Long, bytes: Long, relative: Long): ByteArray {
         require(relative in 0 until bytes)
         val limit = minOf(bytes - relative, 65536L, stringBytesLeft.toLong()).toInt()
         var position = 0
@@ -187,7 +186,7 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
                     } else {
                         input.read(start + relative, length).readBytes(length)
                     }
-                    return encoded.decodeToString(throwOnInvalidSequence = true)
+                    return encoded
                 }
             }
             position += width

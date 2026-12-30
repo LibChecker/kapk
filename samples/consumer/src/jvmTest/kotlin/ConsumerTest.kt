@@ -21,6 +21,35 @@ private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
 }
 
 class ConsumerTest {
+    @Test fun formattedXmlAndScopedElfUsePublicTypes() = runTest {
+        Apk.open(baseApk()).use { apk ->
+            val xml = apk.readEntry("AndroidManifest.xml").getOrThrow()
+            assertEquals(BinaryXml.format(xml).getOrThrow(), BinaryXml.formatWithTokens(xml).getOrThrow().text)
+        }
+        val symbols = mutableListOf<ElfSymbol>()
+        val visitor = ElfSymbolVisitor { symbols.add(it) }
+        val expected = Elf.visitSymbols(elf64Fixture(), visitor).getOrThrow()
+        assertTrue(symbols.isNotEmpty())
+        val selected = mutableListOf<ElfSymbol>()
+        val prefix = symbols.first { it.name.isNotEmpty() }.name.take(1)
+        val filtered = Elf.visitSymbols(elf64Fixture(), object : ElfSymbolVisitor {
+            override fun namePrefixes() = listOf(prefix)
+            override fun symbol(symbol: ElfSymbol) = selected.add(symbol)
+        })
+        assertEquals(expected, filtered.getOrThrow())
+        assertEquals(symbols.filter { it.name.startsWith(prefix) }, selected)
+        Apk.open(zip("demo.so" to elf64Fixture())).use { apk ->
+            val entry = apk.entries().getOrThrow().single()
+            val summary = apk.withElfDetails(entry) { view ->
+                view.needed().flatMap { names ->
+                    assertEquals(2, names.size)
+                    view.visitSymbols { true }
+                }
+            }
+            assertEquals(expected, summary.getOrThrow())
+        }
+    }
+
     @Test fun selectedEntriesUseOnlyThePublicApi() = runTest {
         val bytes = zip("assets/a.so" to byteArrayOf(1, 2, 3), "lib/x86/demo.so" to byteArrayOf(4))
         Apk.open(bytes, ApkOptions(selective = true)).use { apk ->

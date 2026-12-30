@@ -78,6 +78,18 @@ interface XmlElementVisitor {
 
 /** Reads compiled Android XML. The root element has depth zero. */
 object BinaryXml {
+    suspend fun format(bytes: ByteArray, limits: XmlFormatLimits = XmlFormatLimits()): ParseResult<String> =
+        render(bytes, limits, false).map { it.text }
+
+    suspend fun formatWithTokens(bytes: ByteArray, limits: XmlFormatLimits = XmlFormatLimits()): ParseResult<FormattedXml> =
+        render(bytes, limits, true)
+
+    private suspend fun render(bytes: ByteArray, limits: XmlFormatLimits, tokens: Boolean): ParseResult<FormattedXml> {
+        val context = currentCoroutineContext()
+        val formatter = XmlFormatter(tokens, limits) { context.ensureActive() }
+        return visitChecked(bytes, onEvent = formatter::accept).flatMap { formatter.finish() }
+    }
+
     @Throws(Exception::class)
     suspend fun visit(
         bytes: ByteArray,

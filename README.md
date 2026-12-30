@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.4](https://img.shields.io/badge/GitHub_Packages-0.2.4-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.5](https://img.shields.io/badge/GitHub_Packages-0.2.5-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 **English**｜[简体中文](README.zh-CN.md)
@@ -57,7 +57,7 @@ For a Kotlin Multiplatform module, add kapk to `commonMain`.
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.4")
+            implementation("io.github.libchecker:kapk:0.2.5")
         }
     }
 }
@@ -67,7 +67,7 @@ For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.4")
+    implementation("io.github.libchecker:kapk:0.2.5")
 }
 ```
 
@@ -79,7 +79,7 @@ to the same block. Keep the versions aligned. Existing calls such as
 decoder when eligible. The core package alone ships no libdeflate binaries.
 
 ```kotlin
-implementation("io.github.libchecker:kapk-libdeflate:0.2.4")
+implementation("io.github.libchecker:kapk-libdeflate:0.2.5")
 ```
 
 | Target | How the add-on works |
@@ -120,7 +120,7 @@ needs no GitHub credentials.
 
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
 supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
-kapk checkout to test local sources. Add `-PkapkVersion=0.2.4` to resolve
+kapk checkout to test local sources. Add `-PkapkVersion=0.2.5` to resolve
 the published modules and `-PkapkAccelerated` to include the add-on.
 
 ## Choose an API
@@ -135,6 +135,8 @@ the published modules and `-PkapkAccelerated` to include the add-on.
 | Read selected splits in one scope | `Apk.withSet(input, device) { set -> ... }` |
 | Decode a binary manifest supplied by another reader | `ApkManifest.read(xml)` |
 | Visit a compiled XML resource of any root type | `BinaryXml.visit(xml) { event -> ... }` |
+| Format compiled XML with optional syntax ranges | `BinaryXml.format(xml)` or `BinaryXml.formatWithTokens(xml)` |
+| Read dependencies or visit ELF symbols | `apk.elfNeeded(entry)` or `apk.visitElfSymbols(entry, visitor)` |
 | Read root DEX headers without keeping a directory index | `Apk.open(input, ApkOptions(selective = true)).use { it.dexFiles() }` |
 | Visit class definitions without buffering a whole DEX | `apk.visitDexClasses { file, ordinal, descriptor -> ... }` |
 | Inspect DEX instructions and reference IDs | `apk.openDex()` or `Dex.tryOpen(bytes)` |
@@ -517,6 +519,60 @@ BinaryXml.visit(xmlBytes) { event ->
 }
 ```
 
+### Format compiled XML
+
+These Kotlin APIs require kapk 0.2.5 or later. Use the plain
+path when you only need a string. Neither path changes the cost of
+`visit` or `visitChecked`.
+
+```kotlin
+val text = BinaryXml.format(xmlBytes).getOrThrow()
+val formatted = BinaryXml.formatWithTokens(xmlBytes).getOrThrow()
+check(text == formatted.text)
+for (token in formatted.tokens) {
+    println(token.kind to text.substring(token.start, token.endExclusive))
+}
+```
+
+Tokens are ordered, disjoint UTF-16 ranges in the escaped result. They
+cover local tag names, prefixes, attribute names and values, text and
+comments. Punctuation such as colons, equals signs and quotes is outside
+the ranges. Assign colors in the application.
+
+Feed one `XmlFormatter` per document. You can pass `formatter::accept`
+to `visitChecked` or supply expanded names and unescaped string values
+from another parser. Close namespaces in reverse order. An empty hint
+still requires a matching end event.
+
+```kotlin
+val formatter = XmlFormatter(withTokens = true)
+val root = XmlName("urn:sample", "title")
+formatter.namespace("s", "urn:sample", true)
+formatter.start(root, listOf(XmlName(null, "lang") to "en"))
+formatter.text("A & B")
+formatter.comment("optional")
+formatter.end(root)
+formatter.namespace("s", "urn:sample", false)
+val rendered = formatter.finish().getOrThrow()
+```
+
+The formatter buffers a bounded tree until it knows which parents have
+mixed content. It preserves text whitespace and attribute order, uses
+four spaces per level, and normalizes empty elements to `<name />` unless
+`empty = false`. It adds missing namespace bindings only for known URIs.
+Compiled string values take priority over raw spelling. Other values
+use raw spelling when present, then typed literals or numeric resource
+IDs. No resource configuration is selected. Lost comments and source
+spellings cannot be reconstructed.
+
+`XmlFormatLimits` defaults to 8,388,608 UTF-16 units and 262,144 tokens.
+Plain output allocates no token list. The existing binary input limits
+still apply. A recoverable attribute error or unknown type can produce
+`Partial` with a placeholder and issues. Inspect `valueOrNull()` to accept
+it explicitly. Malformed structure and exhausted limits fail the document.
+Cancellation propagates. For manual event feeds supply `checkCancelled`
+to the formatter when cancellation is required.
+
 ## Inspect a set of APKs
 
 `ApkSet.borrow(base, splits)` takes open archives and checks package names,
@@ -666,6 +722,103 @@ checks file offsets against virtual addresses. Both are null without
 load segments. `storedDataOffset`, `zipAlignment` and `zipAligned16KiB`
 are null for compressed entries. Use `apk.elf(entry)` for full ELF details
 from a selected record, including dependencies and the build ID.
+
+### Query ELF symbols and dependencies
+
+kapk 0.2.5 adds independent queries for arrays, selected
+entries and local files. Existing `Elf.read`, `elf` and layout queries
+do not traverse symbol tables. `Elf.needed(bytes)` and
+`apk.elfNeeded(entry)` skip notes and return the original bytes of each
+`DT_NEEDED` name in order, including duplicates and excluding terminators.
+A missing dynamic segment returns an empty list. The full reader still
+decodes names as strict UTF-8.
+
+```kotlin
+val names = mutableListOf<String>()
+val visitor = object : ElfSymbolVisitor {
+    var first = true
+    // Optional. Omit this override to receive every symbol.
+    override fun namePrefixes() = listOf("example_", "plugin_")
+    override fun table(table: ElfSymbolTable): ElfTableAction {
+        if (!first) return ElfTableAction.SKIP
+        first = false
+        return ElfTableAction.VISIT
+    }
+    override fun symbol(symbol: ElfSymbol): Boolean {
+        if (symbol.defined && symbol.binding == 1 && symbol.type == 2) {
+            names.add(symbol.name)
+        }
+        return true
+    }
+}
+val summary = apk.visitElfSymbols(entry, visitor).getOrThrow()
+println(summary.hasStaticTable to names)
+```
+
+`Elf.visitSymbols(bytes, visitor)` uses the same rules. Tables and symbols
+follow file order. An empty prefix list selects every name. Prefixes
+are case-sensitive and combined with OR. Matching several prefixes
+emits a symbol once. Unmatched names still undergo bounds, terminator
+and UTF-8 checks and count against the same limits. Short ASCII names
+can be checked without constructing a string or symbol object.
+Skip all tables to inspect only section headers.
+`SKIP` bypasses the table contents. `STOP` or returning false from
+`symbol` ends the query with `reachedEnd = false`. Until a static table
+is seen or the headers are exhausted, `hasStaticTable` is null.
+`hasSections = false` distinguishes an absent section table from invalid
+headers. Names must be NUL-terminated UTF-8 within 65,536 bytes.
+`ElfSymbolLimits` defaults to one million visited symbols and 64 MiB of
+cumulative name bytes including terminators. Discard collected symbols
+on failure. Visitor exceptions and cancellation propagate.
+
+Use `Elf.layout(bytes)` for strict layout checks. Explicit recovery via
+`Elf.recoverLayout(bytes)` or `apk.recoverElfLayout(entry)` can return
+`Partial` for a truncated program table or invalid load record when at
+least one complete load was validated. Its minimum alignment describes
+only the surviving records. Invalid headers, I/O failures and budget
+errors cannot establish partial alignment. Compressed layouts still
+read only the required prefix.
+
+### Reuse a bounded ELF input
+
+```kotlin
+val detail = apk.withElfDetails(entry) { view ->
+    view.needed().flatMap { raw ->
+        view.visitSymbols { true }.map { summary ->
+            raw.map { it.decodeToString() } to summary
+        }
+    }
+}
+```
+
+Use `Elf.withDetails(bytes)` to borrow an array. Local targets also accept
+a path string for `withDetails`, `layout`, `recoverLayout`, `needed` and
+`visitSymbols`. JVM and Android additionally accept `java.io.File`.
+Use the view sequentially inside the block. It shares the header and
+input, and becomes invalid when the block exits. Files use 4 KiB pages
+with a cache of up to 1,024 pages. Stored entries use the archive cache.
+A compressed entry in `withElfDetails` inflates once into memory within
+`maxBufferBytes`.
+
+For larger compressed entries on local targets, choose a fresh path in
+a private directory. The following JVM example uses a 1 MiB policy.
+The caller must remove the file even if writing or parsing fails.
+Staging checks the full entry's size and CRC. File queries have a
+separate input budget. No query creates temporary storage implicitly.
+
+```kotlin
+val result = if (entry.isStored || entry.size <= 1024 * 1024) {
+    apk.withElfDetails(entry) { it.needed() }
+} else {
+    val dir = java.nio.file.Files.createTempDirectory("elf").toFile()
+    try {
+        val file = java.io.File(dir, "library")
+        apk.stageElf(entry, file).flatMap { Elf.needed(file) }
+    } finally {
+        dir.deleteRecursively()
+    }
+}
+```
 
 ### Read selected DEX values
 
@@ -911,6 +1064,8 @@ across OpenJDK 17, Kotlin/Native and headless Chrome.
 The file cache was warm. Fresh reads include opening and closing the
 archive. P50 is the median and P95 is the 95th percentile. Each row
 represents one APK. A dash marks an unmeasured case.
+
+**kapk 0.2.5**　[Compiled XML and ELF details](benchmarks/market/elf/README.md)
 
 **kapk 0.2.4**　[ZIP queries and ELF layouts](#zip-queries-and-elf-layouts)
 

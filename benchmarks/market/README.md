@@ -32,6 +32,9 @@ visibility requests. They do not count as declared components.
 
 ## Entry queries and ELF layout
 
+See the [compiled XML and ELF comparison](elf/README.md) for the additional
+resource, stream-prefix and scoped detail workloads.
+
 [Entry query results](entry-queries.csv) use the four inputs above on a
 Pixel 9a (Android 17) and Apple M2 Pro (macOS, OpenJDK 17). The runner
 compares both paths in the same core-only test build. The file cache is

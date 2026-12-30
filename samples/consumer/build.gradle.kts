@@ -47,7 +47,7 @@ kotlin {
                 kotlin.srcDir("src/acceleratedJvmTest/kotlin")
                 kotlin.include("DecoderTest.kt")
             }
-            kotlin.include("Fixtures.kt", "AnnotationFixture.kt", "ConsumerTest.kt")
+            kotlin.include("Fixtures.kt", "BinaryFixtures.kt", "AnnotationFixture.kt", "ConsumerTest.kt")
             dependencies {
                 implementation(kotlin("test"))
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")

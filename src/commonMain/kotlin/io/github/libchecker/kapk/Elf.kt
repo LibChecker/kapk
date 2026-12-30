@@ -75,17 +75,19 @@ suspend fun ApkArchive.elfLayout(path: String): ParseResult<ElfLayout> = parse {
 @Throws(Exception::class)
 suspend fun ApkArchive.elfLayout(entry: ApkEntry): ParseResult<ElfLayout> = parse { readLayout(entry) }
 
-private suspend fun ApkArchive.readLayout(entry: ApkEntry): ElfLayout {
+suspend fun ApkArchive.recoverElfLayout(entry: ApkEntry): ParseResult<ElfLayout> = parse { readLayout(entry, it) }
+
+private suspend fun ApkArchive.readLayout(entry: ApkEntry, recovery: MutableList<ParseIssue>? = null): ElfLayout {
     checkOpen()
     zip.requireOwned(entry)
     if (entry.isStored) {
         val offset = zip.storedDataOffset(entry)
         val input = session.root.slice(offset, entry.size).binaryInput()
-        return ElfReader(input, entry.size).layout(offset)
+        return ElfReader(input, entry.size).layout(offset, recovery)
     }
     if (!entry.isDeflated) throw UnsupportedOperationException("ZIP compression method ${entry.method}")
     return withEntryReader(entry) { reader ->
         val input = ElfPrefixInput(reader, entry.size, options.maxBufferBytes)
-        ElfReader(input, entry.size).layout(null)
+        ElfReader(input, entry.size).layout(null, recovery)
     }
 }

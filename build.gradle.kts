@@ -110,6 +110,14 @@ kotlin {
     sourceSets {
         if (checkBundle) jvmTest { kotlin.srcDir("benchmarks/bundle") }
         if (marketBenchmark != null) {
+            if (marketBenchmark == "migration") {
+                named("javaTest") {
+                    kotlin.srcDir("benchmarks/market/elf/shared")
+                    dependencies { implementation(files("build/market-benchmark/elf-reference/reader.jar")) }
+                }
+                jvmTest { kotlin.srcDir("benchmarks/market/elf/jvm") }
+                named("androidDeviceTest") { kotlin.srcDir("benchmarks/market/elf/android") }
+            }
             named("javaTest") { kotlin.srcDir("benchmarks/market/shared") }
             jvmTest { kotlin.srcDir("benchmarks/market/jvm") }
             named("androidDeviceTest") { kotlin.srcDir("benchmarks/market/android") }

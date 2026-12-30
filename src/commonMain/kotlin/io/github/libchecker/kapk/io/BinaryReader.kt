@@ -56,6 +56,26 @@ internal class BinaryReader(
         return value
     }
 
+    /** Length of a terminated ASCII string, or -1 for the strict UTF-8 / cross-window path. */
+    fun asciiLength(limit: Int): Int {
+        require(limit in 0..remaining)
+        val at = start + position
+        for (i in at until at + limit) {
+            val b = bytes[i].toInt()
+            if (b == 0) return i - at
+            if (b < 0) return -1
+        }
+        return -1
+    }
+
+    /** Compare an already validated ASCII run without advancing into the next string. */
+    fun startsWithAscii(prefix: String, length: Int): Boolean {
+        require(length in 0..remaining)
+        if (prefix.length > length) return false
+        for (i in prefix.indices) if (bytes[start + position + i].toInt() != prefix[i].code) return false
+        return true
+    }
+
     fun readUtf8(count: Int): String {
         val at = take(count)
         return bytes.decodeToString(at, at + count, throwOnInvalidSequence = true)
