@@ -24,7 +24,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: '3.12'
+          python-version: '3.15'
       - run: |
           python -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt
       - run: .\gradlew.bat mingwX64Test :kapk-libdeflate:jvmTest --console=plain
