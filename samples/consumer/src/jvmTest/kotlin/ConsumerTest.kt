@@ -40,6 +40,13 @@ class ConsumerTest {
         assertEquals(symbols.filter { it.name.startsWith(prefix) }, selected)
         Apk.open(zip("demo.so" to elf64Fixture())).use { apk ->
             val entry = apk.entries().getOrThrow().single()
+            val layout = apk.elfLayoutEvidence(entry).getOrThrow()
+            assertEquals(apk.elfLayout(entry).getOrThrow().minLoadAlignment, layout.minDeclaredLoadAlignment)
+            val recovered = apk.withElfDetails(entry) { view ->
+                assertEquals(layout, view.layoutEvidence().getOrThrow())
+                view.recoverNeeded().flatMap { view.recoverSymbols { true } }
+            }
+            assertEquals(expected, recovered.getOrThrow())
             val summary = apk.withElfDetails(entry) { view ->
                 view.needed().flatMap { names ->
                     assertEquals(2, names.size)

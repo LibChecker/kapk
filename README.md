@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.5](https://img.shields.io/badge/GitHub_Packages-0.2.5-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.6](https://img.shields.io/badge/GitHub_Packages-0.2.6-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 **English**｜[简体中文](README.zh-CN.md)
@@ -57,7 +57,7 @@ For a Kotlin Multiplatform module, add kapk to `commonMain`.
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.5")
+            implementation("io.github.libchecker:kapk:0.2.6")
         }
     }
 }
@@ -67,7 +67,7 @@ For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.5")
+    implementation("io.github.libchecker:kapk:0.2.6")
 }
 ```
 
@@ -79,7 +79,7 @@ to the same block. Keep the versions aligned. Existing calls such as
 decoder when eligible. The core package alone ships no libdeflate binaries.
 
 ```kotlin
-implementation("io.github.libchecker:kapk-libdeflate:0.2.5")
+implementation("io.github.libchecker:kapk-libdeflate:0.2.6")
 ```
 
 | Target | How the add-on works |
@@ -120,7 +120,7 @@ needs no GitHub credentials.
 
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
 supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
-kapk checkout to test local sources. Add `-PkapkVersion=0.2.5` to resolve
+kapk checkout to test local sources. Add `-PkapkVersion=0.2.6` to resolve
 the published modules and `-PkapkAccelerated` to include the add-on.
 
 ## Choose an API
@@ -779,6 +779,56 @@ only the surviving records. Invalid headers, I/O failures and budget
 errors cannot establish partial alignment. Compressed layouts still
 read only the required prefix.
 
+### Opt in to partial ELF evidence (0.2.6)
+
+Use `apk.elfLayoutEvidence(entry)` for a single prefix scan when a caller
+can display declarations from damaged files. The same query is available
+as `view.layoutEvidence()` inside `withDetails` or `withElfDetails`.
+`ElfLayoutEvidence` exposes the type, the smallest declared load alignment
+and the stored ZIP data offset. With a valid identification and a complete
+fixed header, a bad file version or header size leaves only the type and
+any independent ZIP offset. No ELF offsets are followed in that case.
+For a truncated program table the reader considers complete records only.
+A power-of-two or zero alignment can survive an invalid segment range.
+Never use partial declarations to certify loadability or page compatibility.
+Use strict `elfLayout` when validated load segments are required.
+
+Within a scoped view, choose recovery separately for each detail query.
+
+```kotlin
+val result = apk.withElfDetails(entry) { view ->
+    view.recoverNeeded().flatMap { dependencies ->
+        view.recoverSymbols(visitor = visitor).map { summary ->
+            dependencies to summary
+        }
+    }
+}
+result.onPartial { _, issues -> println(issues) }
+```
+
+* `recoverNeeded()` can read names without `DT_STRSZ` when exactly one
+  file-backed load maps the string address. The search stops at that
+  load's file boundary and keeps the ordinary string limits. A declared
+  size, even an invalid one, is never replaced. An unterminated string,
+  missing mapping or missing `DT_NULL` still fails.
+* `recoverSymbols()` treats an out-of-range ordinary section index as a
+  nonzero definition flag and reports the first such index and record
+  offset. The reader never follows the index. Section links, string
+  bounds, encoding, visitor selection and symbol limits stay strict.
+  `reachedEnd` records traversal progress even on a partial result.
+
+Recovery returns `ParseResult.Partial` with reasons when it uses an
+exception above. `valueOrNull()` explicitly accepts partial values.
+`getOrThrow()` and `getOrNull()` require complete results. Discard callback
+output on failure. Cancellation propagates. A later strict query on the
+same view still applies all strict checks.
+
+For compressed layouts, buffered JVM, Android and Native sources pull
+up to 4 KiB of compressed input at a time and charge each output block
+of up to 1 KiB. Input budgeting still reserves the entire compressed
+range. Browser and custom sources retain the streaming adapter.
+See the [stream comparison](benchmarks/market/elf/README.md#prefix-and-evidence-comparison).
+
 ### Reuse a bounded ELF input
 
 ```kotlin
@@ -1064,6 +1114,8 @@ across OpenJDK 17, Kotlin/Native and headless Chrome.
 The file cache was warm. Fresh reads include opening and closing the
 archive. P50 is the median and P95 is the 95th percentile. Each row
 represents one APK. A dash marks an unmeasured case.
+
+**kapk 0.2.6**　[Partial ELF evidence and faster compressed layouts](benchmarks/market/elf/README.md#prefix-and-evidence-comparison)
 
 **kapk 0.2.5**　[Compiled XML and ELF details](benchmarks/market/elf/README.md)
 

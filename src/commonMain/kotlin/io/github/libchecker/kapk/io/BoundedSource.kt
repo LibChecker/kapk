@@ -9,7 +9,7 @@ internal class PageWindow(val offset: Long, val reader: BinaryReader)
 internal interface BoundedSource {
     val maxWindowBytes: Int
     val size: Long
-    fun blockInflater(): BlockInflater?
+    fun blockInflater(inputSize: Int = 64 * 1024): BlockInflater?
     val supportsRanges: Boolean
     suspend fun batch(ranges: List<ReadRange>, headroom: Long): BinaryReader?
     fun bytesInPage(offset: Long): Int
@@ -182,8 +182,8 @@ internal class ReadSession(
             budget.reserveInput(count)
         }
 
-        override fun blockInflater(): BlockInflater? {
-            val inflater = (source as? BufferedArchiveSource)?.blockInflater() ?: return null
+        override fun blockInflater(inputSize: Int): BlockInflater? {
+            val inflater = (source as? BufferedArchiveSource)?.blockInflater(inputSize) ?: return null
             return BlockInflater { offset, count, consume ->
                 reserve(offset, count)
                 val context = currentCoroutineContext()

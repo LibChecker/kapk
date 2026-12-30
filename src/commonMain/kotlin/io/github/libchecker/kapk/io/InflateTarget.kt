@@ -45,4 +45,4 @@ internal fun interface BlockInflater {
     suspend fun inflate(offset: Long, count: Long, consume: suspend (BlockReader) -> Boolean): Boolean
 }
 
-internal expect fun BufferedArchiveSource.blockInflater(): BlockInflater?
+internal expect fun BufferedArchiveSource.blockInflater(inputSize: Int): BlockInflater?

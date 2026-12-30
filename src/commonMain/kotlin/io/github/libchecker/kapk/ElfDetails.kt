@@ -31,6 +31,16 @@ class ElfDetails internal constructor(private var header: ElfHeader?, private va
 
     suspend fun layout(): ParseResult<ElfLayout> = parse { ElfReader(active()).layout(storedOffset) }
     suspend fun recoverLayout(): ParseResult<ElfLayout> = parse { ElfReader(active()).layout(storedOffset, it) }
+    suspend fun layoutEvidence(): ParseResult<ElfLayoutEvidence> = parse { ElfReader(active()).evidence(storedOffset, it) }
+    suspend fun recoverNeeded(): ParseResult<List<ByteArray>> = parse { ElfReader(active()).readNeeded(it) }
+
+    /** Out-of-range ordinary section indices count as nonzero, without following them. */
+    @Throws(Exception::class)
+    suspend fun recoverSymbols(
+        limits: ElfSymbolLimits = ElfSymbolLimits(),
+        visitor: ElfSymbolVisitor,
+    ): ParseResult<ElfSymbolSummary> = parse { ElfSymbolReader(active(), limits).visit(visitor, it) }
+
     suspend fun needed(): ParseResult<List<ByteArray>> = parse { ElfReader(active()).readNeeded() }
 
     @Throws(Exception::class)

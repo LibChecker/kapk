@@ -46,8 +46,8 @@ internal actual suspend fun BufferedArchiveSource.inflateBuffered(
 }
 
 /** Reuse the input workspace across entries, but scope zlib state to one physical stream. */
-internal actual fun BufferedArchiveSource.blockInflater(): BlockInflater? {
-    val input = ByteArray(INFLATE_BLOCK)
+internal actual fun BufferedArchiveSource.blockInflater(inputSize: Int): BlockInflater? {
+    val input = ByteArray(inputSize)
     return BlockInflater { offset, count, consume ->
         checkRange(size, offset, count)
         val context = currentCoroutineContext()

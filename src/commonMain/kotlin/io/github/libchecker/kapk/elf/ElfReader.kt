@@ -2,6 +2,8 @@ package io.github.libchecker.kapk.elf
 
 import io.github.libchecker.kapk.ElfInfo
 import io.github.libchecker.kapk.ElfLayout
+import io.github.libchecker.kapk.ElfLayoutEvidence
+import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.LoadSegment
 import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.asIssue
@@ -37,10 +39,10 @@ internal class ElfReader(private val header: ElfHeader) {
         return ElfInfo(if (wide) 64 else 32, header.little, header.type, header.machine, loads, soname, needed, buildId)
     }
 
-    suspend fun readNeeded(): List<ByteArray> {
+    suspend fun readNeeded(issues: MutableList<ParseIssue>? = null): List<ByteArray> {
         readHeaders(layoutOnly = false, includeNotes = false)
         val raw = mutableListOf<ByteArray>()
-        dynamic?.let { dependencies(it, raw) }
+        dynamic?.let { dependencies(it, raw, issues) }
         return raw
     }
 
@@ -49,8 +51,17 @@ internal class ElfReader(private val header: ElfHeader) {
         return ElfLayout(if (wide) 64 else 32, header.little, header.type, header.machine, loads, storedDataOffset)
     }
 
+    private var declaredMin: Long? = null
+
+    suspend fun evidence(offset: Long?, issues: MutableList<ParseIssue>): ElfLayoutEvidence {
+        header.load(issues)
+        if (issues.isEmpty()) readHeaders(layoutOnly = true, recovery = issues, declarations = true)
+        return ElfLayoutEvidence(header.type, declaredMin, offset)
+    }
+
     private suspend fun readHeaders(
         layoutOnly: Boolean, includeNotes: Boolean = true, recovery: MutableList<ParseIssue>? = null,
+        declarations: Boolean = false,
     ) = with(header) {
         load()
         var count = header.count
@@ -80,6 +91,9 @@ internal class ElfReader(private val header: ElfHeader) {
                 val memSize = fields.word()
                 if (!wide) flags = fields.u32().toInt()
                 val align = fields.word()
+                if (declarations && (align == 0L || (align and (align - 1)) == 0L)) {
+                    declaredMin = minOf(declaredMin ?: align, align)
+                }
                 checkRange(size, offset, fileSize)
                 when (kind) {
                     1L -> {
@@ -99,10 +113,10 @@ internal class ElfReader(private val header: ElfHeader) {
                 recovery.add(ParseIssue(e.asIssue().kind, "Invalid PT_LOAD at program header $i"))
             }
         }
-        if (!recovery.isNullOrEmpty()) require(loads.isNotEmpty()) { "No valid PT_LOAD" }
+        if (!declarations && !recovery.isNullOrEmpty()) require(loads.isNotEmpty()) { "No valid PT_LOAD" }
         if (truncated) {
             val error = IllegalArgumentException("Truncated program header table")
-            if (loads.isEmpty()) throw error
+            if (!declarations && loads.isEmpty()) throw error
             requireNotNull(recovery).add(error.asIssue())
         }
     }
@@ -129,7 +143,9 @@ internal class ElfReader(private val header: ElfHeader) {
         }
     }
 
-    private suspend fun dependencies(segment: Range, raw: MutableList<ByteArray>? = null) = with(header) {
+    private suspend fun dependencies(
+        segment: Range, raw: MutableList<ByteArray>? = null, issues: MutableList<ParseIssue>? = null,
+    ) = with(header) {
         val stride = if (wide) 16 else 8
         val count = segment.length / stride
         if (count > 65536) throw BudgetExceeded(Limit.ENTRIES)
@@ -155,10 +171,17 @@ internal class ElfReader(private val header: ElfHeader) {
         require(terminated) { "Missing DT_NULL" }
         if (name == null && offsets.isEmpty()) return@with
         val va = requireNotNull(address)
-        val bytes = requireNotNull(length)
-        val load = requireNotNull(loads.firstOrNull {
-            va >= it.virtualAddress && va - it.virtualAddress <= it.fileSize - bytes
-        }) { "String table outside file-backed PT_LOAD" }
+        val span = length ?: 1L
+        fun maps(load: LoadSegment) = va >= load.virtualAddress && va - load.virtualAddress <= load.fileSize - span
+        val load = if (length == null && issues != null) {
+            requireNotNull(loads.singleOrNull(::maps)) { "Missing DT_STRSZ without a unique file-backed PT_LOAD" }
+        } else {
+            requireNotNull(length) { "Missing DT_STRSZ" }
+            requireNotNull(loads.firstOrNull(::maps)) { "String table outside file-backed PT_LOAD" }
+        }
+        val bytes = length ?: (load.fileSize - (va - load.virtualAddress)).also {
+            requireNotNull(issues).add(ParseIssue(IssueKind.MALFORMED, "Missing DT_STRSZ, bounded by PT_LOAD"))
+        }
         val start = load.offset + (va - load.virtualAddress)
         name?.let { soname = string(start, bytes, it).decodeToString(throwOnInvalidSequence = true) }
         for (offset in offsets) {

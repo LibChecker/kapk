@@ -207,4 +207,69 @@ class ElfDetailsTest {
         }
         assertEquals(IssueKind.MALFORMED, Elf.visitSymbols(bad, mismatch).issues.single().kind)
     }
+
+    @Test fun declarationsNeverBecomeValidatedLoads() = runTest {
+        val raw = sample().patch(28, 52).patch(42, 32, 2).patch(44, 2, 2)
+            .patch(52, 1).patch(68, 999).patch(72, 999).patch(80, 65536).copyOf(90)
+        val bad = raw.patch(20, 9).patch(40, 0, 2)
+        for (bytes in listOf(raw, bad)) {
+            val expected = ElfLayoutEvidence(3, if (bytes === raw) 65536L else null, null)
+            Elf.withDetails(bytes) {
+                val result = it.layoutEvidence()
+                assertEquals(expected, assertIs<ParseResult.Partial<ElfLayoutEvidence>>(result).value)
+                assertEquals(2, result.issues.size)
+                assertNull(result.getOrNull())
+                assertIs<ParseResult.Failure>(it.layout())
+                assertIs<ParseResult.Failure>(it.recoverLayout())
+                it.layoutEvidence()
+            }
+            Apk.open(ZipFixture(member("a", bytes, true)).bytes).use {
+                val entry = it.entries().getOrThrow().single()
+                assertEquals(expected, it.elfLayoutEvidence(entry).valueOrNull())
+                assertIs<ParseResult.Failure>(it.elfLayout(entry))
+            }
+        }
+        for (invalid in listOf(raw.patch(0, 0), raw.patch(5, 0, 1), raw.copyOf(50))) {
+            assertIs<ParseResult.Failure>(Elf.withDetails(invalid) { it.layoutEvidence() })
+        }
+    }
+
+    @Test fun missingStringSizeUsesOnlyOneFileBackedMapping() = runTest {
+        val missing = elf64Fixture().patch(0x4b0, 9, 8)
+        suspend fun recover(bytes: ByteArray) = Elf.withDetails(bytes) { it.recoverNeeded() }
+        assertIs<ParseResult.Failure>(Elf.needed(missing))
+        val result = recover(missing)
+        assertTrue(result.isPartial && result.issues.single().message.contains("DT_STRSZ"))
+        assertEquals(listOf("libdl.so", "libc.so"), result.valueOrNull()!!.map { it.decodeToString() })
+        val overlap = missing.copyOf()
+        missing.copyInto(overlap, 176, 120, 176)
+        for (bad in listOf(overlap, missing.patch(0x4a8, 0x39c, 8), missing.patch(0x3f8, 0xac, 8),
+            missing.patch(0x500, 9, 8), elf64Fixture().patch(0x4b8, 2, 8))) {
+            assertIs<ParseResult.Failure>(recover(bad))
+        }
+    }
+
+    @Test fun invalidSymbolIndexIsEvidenceOnlyAndNeverFollowed() = runTest {
+        val bytes = sample().patch(334, 4, 2).patch(382, 7, 2)
+        assertIs<ParseResult.Failure>(Elf.visitSymbols(bytes) { true })
+        val seen = mutableListOf<ElfSymbol>()
+        val visitor = object : ElfSymbolVisitor {
+            override fun namePrefixes() = listOf("JNI_")
+            override fun table(table: ElfSymbolTable) =
+                if (table.index == 1) ElfTableAction.VISIT else ElfTableAction.SKIP
+            override fun symbol(symbol: ElfSymbol) = seen.add(symbol)
+        }
+        val result = Elf.withDetails(bytes) { it.recoverSymbols(visitor = visitor) }
+        assertTrue(result.isPartial && result.issues.single().message.contains("index 4"))
+        assertEquals(ElfSymbolSummary(true, true, true), result.valueOrNull())
+        assertEquals(listOf("JNI_ok", "JNI_ok"), seen.filter { it.defined && it.binding == 1 }.map { it.name })
+        assertFailsWith<CancellationException> {
+            Elf.withDetails(bytes) { it.recoverSymbols { throw CancellationException("cancel") } }
+        }
+        val limited = Elf.withDetails(bytes) { it.recoverSymbols(ElfSymbolLimits(1)) { true } }
+        assertEquals(IssueKind.BUDGET, limited.issues.single().kind)
+        for (bad in listOf(bytes.patch(320, 8), bytes.patch(128, 4), bytes.patch(507, 1, 1))) {
+            assertIs<ParseResult.Failure>(Elf.withDetails(bad) { it.recoverSymbols { true } })
+        }
+    }
 }

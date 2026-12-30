@@ -7,6 +7,8 @@ import io.github.libchecker.kapk.ElfSymbolTable
 import io.github.libchecker.kapk.ElfSymbolVisitor
 import io.github.libchecker.kapk.ElfTableAction
 import io.github.libchecker.kapk.ElfTableKind
+import io.github.libchecker.kapk.IssueKind
+import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.binary.DexPageInput
 import io.github.libchecker.kapk.binary.MemoryInput
 import io.github.libchecker.kapk.binary.checkedInt
@@ -21,7 +23,7 @@ internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolL
     private var symbolsLeft = limits.maxSymbols
     private var bytesLeft = limits.maxNameBytes
 
-    suspend fun visit(visitor: ElfSymbolVisitor): ElfSymbolSummary = with(header) {
+    suspend fun visit(visitor: ElfSymbolVisitor, issues: MutableList<ParseIssue>? = null): ElfSymbolSummary = with(header) {
         load()
         if (shoff == 0L) {
             require(sections == 0)
@@ -96,7 +98,12 @@ internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolL
                 val info = symbol.readU8()
                 symbol.skip(1)
                 val sectionIndex = symbol.u16()
-                require(sectionIndex < count || sectionIndex >= 0xff00)
+                if (sectionIndex in count until 0xff00) {
+                    require(issues != null) { "Invalid symbol section index $sectionIndex at $at" }
+                    // This index is never dereferenced. Bound diagnostics even for an entire damaged table.
+                    if (issues.isEmpty()) issues.add(ParseIssue(IssueKind.MALFORMED,
+                        "Invalid symbol section index $sectionIndex at $at, using nonzero definition flags"))
+                }
                 val offset = base + index
                 val available = bytes - index
                 val width = minOf(available, bytesLeft.toLong(), 65536L).toInt()

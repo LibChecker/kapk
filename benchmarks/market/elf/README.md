@@ -8,6 +8,79 @@ output and explicit staging writes. The JVM ran on Apple Silicon with
 OpenJDK 17.0.11 and a 1 GiB heap. Android used a Pixel 9a running Android
 17 (API 37), ART and a 256 MiB heap. Neither run used libdeflate.
 
+## Prefix and evidence comparison
+
+The [prefix measurements](prefix.csv) use the four hashed APKs above,
+a working tree based on `b7a9ab1`, JDK 25 on Apple Silicon and a USB Pixel
+9a on Android 17. Both use the platform inflater. The baseline reads
+DEFLATE entries with `apk.openInputStream(entry)` and the Java
+`ElfParser` from LibChecker `46c056608`. Stored layouts use kapk on both
+sides. The second value in each cell uses `elfLayoutEvidence` directly.
+The CSV also includes strict `elfLayout` and a reconstruction of the old
+channel path using the same strict parser. The latter isolates delivery
+costs and does not represent a separately installed release.
+
+| Fresh archive | Pixel P50 ms | Pixel P95 ms | Pixel CPU ms | Pixel allocated MB | JVM P50 ms | Output bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| WeChat | 26.7 → 15.5 | 42.1 → 47.0 | 26.2 → 15.4 | 24.2 → 9.8 | 12.4 → 7.3 | 1,659,904 → 210,944 |
+| QQ | 101.0 → 21.6 | 119.3 → 29.9 | 100.7 → 21.5 | 35.4 → 13.2 | 46.8 → 8.7 | 1,546,736 → 195,584 |
+| Douyin | 37.8 → 26.4 | 61.7 → 43.1 | 37.1 → 25.6 | 33.3 → 16.5 | 14.8 → 8.2 | 1,943,288 → 244,736 |
+| Bilibili | 21.5 → 15.2 | 132.6 → 85.9 | 21.3 → 15.1 | 18.0 → 9.1 | 9.1 → 5.2 | 1,019,196 → 129,728 |
+| Synthetic | 7.4 → 5.1 | 9.0 → 6.6 | 7.0 → 5.1 | See below | 2.0 → 1.3 | 373,800 → 188,120 |
+
+Each group rotates four modes over five warmups and twelve measured
+rounds. Nearest-rank P95 is the maximum. WeChat's Pixel tail increased.
+File caches were warm. Fresh runs include opening, selecting entries and
+closing. Reused runs hold the selection and open archive, with zero
+directory midpoint reads. Read bytes come from a forwarding file system,
+including local ZIP headers. The budget still reserves each compressed
+range. CPU and JVM allocations cover the calling thread. ART process
+allocation counters sometimes returned zero deltas, especially for
+short synthetic rounds. Treat these as missing observations even where
+the raw median is zero. Peak Pixel VmHWM across processes was 379,400 KiB.
+A separate 1 GiB JVM run peaked at 606,650,368 bytes RSS.
+Peak measurements include all modes, detail checks and runtime overhead.
+These scans do not measure the installed-app workload or UI latency.
+
+The direct pull path removes a producer and two channels per entry on
+buffered local sources. Reducing input blocks from 64 to 4 KiB and output
+blocks from 8 to 1 KiB avoids inflating most of the first 8 KiB for
+small program tables. Both strict paths matched on 759 layouts and
+18 failures. Evidence and the reference matched on 761 layouts and
+16 non-ELF failures in directory order, including the two damaged QQ
+files. The declaration of 65,536 in `libuvjni.so` is unverified.
+`libMiniAppCore.so` supplies only type 3. Those results are partial.
+
+A separate check compared ordered dependency names, first-table defined
+global JNI functions with duplicates, and static table presence. All
+759 successful results matched, including `libwechatnormsg.so` with a
+partial symbol result for index 23 at offset 3,600. The remaining 18
+failed on both sides with different categories (Java I/O and malformed
+input). The benchmark does not reinterpret those errors as empty lists.
+
+The synthetic APK repeats six cases twenty times. They cover ELF32,
+ELF64, a table starting at byte 4,083, missing `DT_STRSZ`, a truncated
+program table and a corrupt version and header size with intact offsets.
+The last case intentionally drops the Java reader's alignment because
+the offsets cannot be trusted. All other normalized layouts match.
+The bounded dependency recovery for missing `DT_STRSZ` matched Java.
+
+To repeat, build the reference JAR as described under Reproduce using
+the pinned checkout, then run the following commands. On Android use
+the same temporary directory setup below with `MigrationMain prefix "$apk"`
+instead of the XML directory argument, once per input.
+
+```sh
+./gradlew :packageAndroidDeviceTest :jvmTest --tests '*PrefixTest' \
+  -Pkapk.marketBenchmark=migration --console=plain > build/prefix-jvm.log
+python3 benchmarks/market/elf/prefix_report.py build/prefix-jvm.log build/prefix-android.log
+```
+
+The API 24 R8 9.5.29 batch and overview consumers stayed at 306,540
+and 274,404 DEX bytes. The class stream consumer grew from 295,028 to
+295,036 bytes (159,537 to 159,554 with zlib-9). None calls ELF directly.
+The core AAR grew from 1,282,012 to 1,302,179 bytes.
+
 ## Optimized detail query
 
 The [paired detail results](paired.csv) compare two unpublished builds

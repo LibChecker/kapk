@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.5](https://img.shields.io/badge/GitHub_Packages-0.2.5-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.6](https://img.shields.io/badge/GitHub_Packages-0.2.6-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 [English](README.md)｜**简体中文**
@@ -49,7 +49,7 @@ Kotlin Multiplatform 模块在 `commonMain` 中添加 kapk。
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.5")
+            implementation("io.github.libchecker:kapk:0.2.6")
         }
     }
 }
@@ -59,7 +59,7 @@ Android 或 JVM 模块在 `build.gradle.kts` 中使用相同的依赖坐标。
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.5")
+    implementation("io.github.libchecker:kapk:0.2.6")
 }
 ```
 
@@ -68,7 +68,7 @@ dependencies {
 如果需要完整读取压缩的 DEX 文件，在同一个依赖块中加入下面这一行，并保持两个模块的版本一致。`apk.scanDex(query)` 和 `apk.readEntry(name)` 等现有调用在满足条件时会自动使用 libdeflate。仅依赖核心库时，应用不会引入 libdeflate 的二进制文件。
 
 ```kotlin
-implementation("io.github.libchecker:kapk-libdeflate:0.2.5")
+implementation("io.github.libchecker:kapk-libdeflate:0.2.6")
 ```
 
 | 目标平台 | 扩展的工作方式 |
@@ -92,7 +92,7 @@ Android 和 JVM 会在首次符合条件的读取中查找扩展。原生库缺�
 
 开发时，在 `settings.gradle.kts` 中添加 `includeBuild("../kapk")`，并在模块中声明 `implementation("io.github.libchecker:kapk")`。这种方式无需 GitHub 凭据。
 
-[接入示例](samples/consumer/src/commonMain/kotlin/Example.kt)支持本地源码和已发布的依赖。在 kapk 仓库根目录执行 `./gradlew -p samples/consumer jvmTest` 即可测试本地源码。添加 `-PkapkVersion=0.2.5` 可改用已发布的模块，再添加 `-PkapkAccelerated` 可启用扩展。
+[接入示例](samples/consumer/src/commonMain/kotlin/Example.kt)支持本地源码和已发布的依赖。在 kapk 仓库根目录执行 `./gradlew -p samples/consumer jvmTest` 即可测试本地源码。添加 `-PkapkVersion=0.2.6` 可改用已发布的模块，再添加 `-PkapkAccelerated` 可启用扩展。
 
 ## 选择 API
 
@@ -457,6 +457,14 @@ for (entry in libs) {
 
 `minLoadAlignment` 表示最小的 `p_align`，`loadAligned16KiB` 还会检查文件偏移与虚拟地址是否满足对齐关系。没有加载段时，两者均为 null。对压缩条目，`storedDataOffset`、`zipAlignment` 和 `zipAligned16KiB` 均为 null。要读取选中条目的完整 ELF 信息，包括依赖和构建 ID，请使用 `apk.elf(entry)`。
 
+### 显式读取 ELF 部分结果
+
+从 0.2.6 开始，使用 `apk.elfLayoutEvidence(entry)` 或 `view.layoutEvidence()` 读取类型、声明的最小加载段对齐和独立的 ZIP 存储偏移。文件版本或头部大小异常时不会跟随头中的偏移。程序头残缺时只读取完整记录。无效加载段中声明的对齐值仍可能保留，不能据此断定支持 16 KiB 页面。
+
+在 `withElfDetails` 或 `Elf.withDetails` 里，可单独选择 `view.recoverNeeded()` 和 `view.recoverSymbols(visitor = visitor)`。缺少 `DT_STRSZ` 时必须有唯一的文件映射，字符串不得越过加载段的文件范围。越界的普通符号节索引只用于判断是否非零，不会用它访问节表。其他边界、预算和取消检查仍然生效。
+
+恢复时返回带原因的 `ParseResult.Partial`。使用 `valueOrNull()` 接受部分结果并检查 `issues`。失败时丢弃回调已收集的符号。默认严格查询保持原有行为。
+
 ### 按需读取 ELF 详情
 
 从 0.2.5 开始，可以通过 `Elf.needed(bytes)` 或 `apk.elfNeeded(entry)` 读取按原顺序排列的依赖名称字节，保留重复项并跳过 NOTE。用 `Elf.visitSymbols(bytes, visitor)` 或 `apk.visitElfSymbols(entry, visitor)` 逐条遍历静态和动态符号表。
@@ -643,6 +651,8 @@ Android 和 JVM 默认使用 `Inflater`，Kotlin/Native 使用 zlib，浏览器 
 测试使用同一组四个 APK，设备为运行 Android 17 的 Pixel 9a 和配备 **Apple M2 Pro** 芯片的 Mac。所有 macOS 测试都在同一台 Mac 上运行，覆盖 OpenJDK 17、Kotlin/Native 和无头 Chrome。
 
 测试时文件缓存已预热。每次重新打开归档的测试都计入打开和关闭归档的时间。P50 表示中位数，P95 表示第 95 百分位数。每行对应一个 APK，破折号表示该项未测量。
+
+**kapk 0.2.6**　[ELF 部分结果与压缩布局读取优化](benchmarks/market/elf/README.md#prefix-and-evidence-comparison)
 
 **kapk 0.2.5**　[编译 XML 与 ELF 详情](benchmarks/market/elf/README.md)
 

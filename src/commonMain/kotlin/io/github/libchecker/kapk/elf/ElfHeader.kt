@@ -1,5 +1,7 @@
 package io.github.libchecker.kapk.elf
 
+import io.github.libchecker.kapk.IssueKind
+import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.binary.BinaryInput
 import io.github.libchecker.kapk.io.BinaryReader
 import kotlinx.coroutines.currentCoroutineContext
@@ -42,7 +44,7 @@ internal class ElfHeader(val input: BinaryInput, val size: Long) {
         return (high shl 32) or u32()
     }
 
-    suspend fun load() {
+    suspend fun load(evidence: MutableList<ParseIssue>? = null) {
         currentCoroutineContext().ensureActive()
         if (loaded) return
         val ident = input.read(0, 16)
@@ -56,7 +58,17 @@ internal class ElfHeader(val input: BinaryInput, val size: Long) {
         val header = input.read(16, headerSize - 16)
         type = header.u16()
         machine = header.u16()
-        require(header.u32() == 1L)
+        val version = header.u32()
+        if (evidence != null) {
+            header.seek(headerSize - 16 - 12)
+            val declared = header.u16()
+            if (version != 1L) evidence.add(ParseIssue(IssueKind.MALFORMED, "Invalid ELF version $version"))
+            if (declared != headerSize) evidence.add(ParseIssue(IssueKind.MALFORMED, "Invalid ELF header size $declared"))
+            // Never follow offsets from a damaged header or cache it for later strict queries.
+            if (evidence.isNotEmpty()) return
+            header.seek(8)
+        }
+        require(version == 1L)
         header.skip(if (wide) 8 else 4)
         phoff = header.word()
         shoff = header.word()

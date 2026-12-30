@@ -8,8 +8,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 
 private const val MIB = 1024 * 1024
-private data class Layout(val type: Int, val alignment: Long?, val zip: Long?)
-private data class Detail(val deps: List<String>, val exports: List<String>, val stripped: Boolean)
+internal data class Layout(val type: Int, val alignment: Long?, val zip: Long?)
+internal data class Detail(val deps: List<String>, val exports: List<String>, val stripped: Boolean)
 
 private inline fun <T> attempt(block: () -> T): Any = try {
     requireNotNull(block())
@@ -21,11 +21,10 @@ private inline fun <T> attempt(block: () -> T): Any = try {
     "IO"
 }
 
-private suspend fun ElfDetails.detail(): ParseResult<Detail> {
-    val deps = needed().getOrThrow().map { it.toString(Charsets.ISO_8859_1) }
+private suspend fun ElfDetails.detail(recover: Boolean = false): ParseResult<Detail> {
     val exports = mutableListOf<String>()
     var first = true
-    return visitSymbols(visitor = object : ElfSymbolVisitor {
+    val visitor = object : ElfSymbolVisitor {
         override fun namePrefixes() = listOf("Java_", "JNI_")
         override fun table(table: ElfSymbolTable): ElfTableAction {
             if (!first) return ElfTableAction.SKIP
@@ -36,10 +35,22 @@ private suspend fun ElfDetails.detail(): ParseResult<Detail> {
             if (symbol.defined && symbol.type == 2 && symbol.binding == 1) exports += symbol.name
             return true
         }
-    }).map { Detail(deps, exports, it.hasStaticTable == false) }
+    }
+    return (if (recover) recoverNeeded() else needed()).flatMap { raw ->
+        val deps = raw.map { it.toString(Charsets.ISO_8859_1) }
+        (if (recover) recoverSymbols(visitor = visitor) else visitSymbols(visitor = visitor)).map {
+            Detail(deps, exports, it.hasStaticTable == false)
+        }
+    }
 }
 
-private suspend fun ApkArchive.inspectEntry(entry: ApkEntry, zip: Lazy<ZipFile>, candidate: Boolean): Any = attempt {
+internal suspend fun ApkArchive.inspectEntry(
+    entry: ApkEntry, zip: Lazy<ZipFile>, candidate: Boolean, recover: Boolean = false,
+): Any = attempt {
+    fun ParseResult<Detail>.accept() = let { result ->
+        if (result.isPartial) println("PARTIAL ${entry.name} ${result.issues}")
+        if (recover) result.valueOrNull() ?: result.getOrThrow() else result.getOrThrow()
+    }
     if (!candidate) {
         val bytes = if (entry.size <= MIB) readEntry(entry).getOrThrow() else null
         val deps = bytes?.let { Elf.read(it).getOrNull()?.needed }?.takeIf { it.all { s -> s.all { c -> c.code < 128 } } }
@@ -47,14 +58,14 @@ private suspend fun ApkArchive.inspectEntry(entry: ApkEntry, zip: Lazy<ZipFile>,
         else ElfParser(zip.value.getInputStream(zip.value.getEntry(entry.name)))
         parser.use { Detail(deps ?: it.parseNeededDependencies(), it.parseEntryPoints(), it.isSymbolTableStripped) }
     } else if (entry.isStored || entry.size <= MIB) {
-        withElfDetails(entry) { it.detail() }.getOrThrow()
+        withElfDetails(entry) { it.detail(recover) }.accept()
     } else {
         val directory = File(System.getProperty("java.io.tmpdir"), "kapk-${java.util.UUID.randomUUID()}")
         check(directory.mkdir())
         val temp = File(directory, "library")
         try {
             stageElf(entry, temp).getOrThrow()
-            Elf.withDetails(temp) { it.detail() }.getOrThrow()
+            Elf.withDetails(temp) { it.detail(recover) }.accept()
         } finally {
             if (temp.exists()) check(temp.delete())
             check(directory.delete())
@@ -62,7 +73,7 @@ private suspend fun ApkArchive.inspectEntry(entry: ApkEntry, zip: Lazy<ZipFile>,
     }
 }
 
-private suspend fun ApkArchive.inspectLayout(entry: ApkEntry, candidate: Boolean): Any = attempt {
+internal suspend fun ApkArchive.inspectLayout(entry: ApkEntry, candidate: Boolean): Any = attempt {
     if (!candidate && entry.isDeflated) {
         ElfParser(openInputStream(entry)).use {
             it.parseHeader()
