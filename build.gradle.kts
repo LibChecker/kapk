@@ -51,7 +51,7 @@ allprojects {
 val marketBenchmark = providers.gradleProperty("kapk.marketBenchmark").orNull
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(25)
     android {
         namespace = "io.github.libchecker.kapk"
         compileSdk = 36
@@ -64,7 +64,12 @@ kotlin {
             instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         }
     }
-    jvm()
+    jvm {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+            freeCompilerArgs.add("-Xjdk-release=17")
+        }
+    }
     macosArm64()
     val apple = XCFramework("Kapk")
     listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->

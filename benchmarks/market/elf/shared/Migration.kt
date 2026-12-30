@@ -21,7 +21,7 @@ private inline fun <T> attempt(block: () -> T): Any = try {
     "IO"
 }
 
-private suspend fun ElfDetails.detail(recover: Boolean = false): ParseResult<Detail> {
+internal suspend fun ElfDetails.detail(recover: Boolean = false): ParseResult<Detail> {
     val exports = mutableListOf<String>()
     var first = true
     val visitor = object : ElfSymbolVisitor {

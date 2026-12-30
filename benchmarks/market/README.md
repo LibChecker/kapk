@@ -543,7 +543,7 @@ compared two runs of the same build and alternated the two query paths.
 
 ## Reproduce the Android and JVM runs
 
-Use the kapk root, a JDK 17 toolchain, Android SDK and an explicitly
+Use the kapk root, a JDK 25 toolchain, Android SDK and an explicitly
 selected device. Supply readable standalone APKs. Keep only the intended
 local inputs in `build/market-benchmark/inputs`. The runner loads their
 bytes as data. It never installs the samples. The following example uses

@@ -4,10 +4,19 @@ import io.github.libchecker.kapk.IssueKind
 import io.github.libchecker.kapk.ParseIssue
 import io.github.libchecker.kapk.binary.BinaryInput
 import io.github.libchecker.kapk.io.BinaryReader
+import io.github.libchecker.kapk.userCallback
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal class ElfHeader(val input: BinaryInput, val size: Long) {
+    var checkCancelled: (() -> Unit)? = null
+
+    fun checkActive(context: CoroutineContext) {
+        context.ensureActive()
+        checkCancelled?.let { userCallback(it) }
+    }
+
     var little = true
         private set
     var wide = true
@@ -45,7 +54,7 @@ internal class ElfHeader(val input: BinaryInput, val size: Long) {
     }
 
     suspend fun load(evidence: MutableList<ParseIssue>? = null) {
-        currentCoroutineContext().ensureActive()
+        checkActive(currentCoroutineContext())
         if (loaded) return
         val ident = input.read(0, 16)
         require(ident.readU32Le() == 0x464c457fL) { "Invalid ELF magic" }

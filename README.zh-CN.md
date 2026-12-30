@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.6](https://img.shields.io/badge/GitHub_Packages-0.2.6-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.7](https://img.shields.io/badge/GitHub_Packages-0.2.7-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 [English](README.md)｜**简体中文**
@@ -49,7 +49,7 @@ Kotlin Multiplatform 模块在 `commonMain` 中添加 kapk。
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.6")
+            implementation("io.github.libchecker:kapk:0.2.7")
         }
     }
 }
@@ -59,7 +59,7 @@ Android 或 JVM 模块在 `build.gradle.kts` 中使用相同的依赖坐标。
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.6")
+    implementation("io.github.libchecker:kapk:0.2.7")
 }
 ```
 
@@ -68,7 +68,7 @@ dependencies {
 如果需要完整读取压缩的 DEX 文件，在同一个依赖块中加入下面这一行，并保持两个模块的版本一致。`apk.scanDex(query)` 和 `apk.readEntry(name)` 等现有调用在满足条件时会自动使用 libdeflate。仅依赖核心库时，应用不会引入 libdeflate 的二进制文件。
 
 ```kotlin
-implementation("io.github.libchecker:kapk-libdeflate:0.2.6")
+implementation("io.github.libchecker:kapk-libdeflate:0.2.7")
 ```
 
 | 目标平台 | 扩展的工作方式 |
@@ -92,7 +92,7 @@ Android 和 JVM 会在首次符合条件的读取中查找扩展。原生库缺�
 
 开发时，在 `settings.gradle.kts` 中添加 `includeBuild("../kapk")`，并在模块中声明 `implementation("io.github.libchecker:kapk")`。这种方式无需 GitHub 凭据。
 
-[接入示例](samples/consumer/src/commonMain/kotlin/Example.kt)支持本地源码和已发布的依赖。在 kapk 仓库根目录执行 `./gradlew -p samples/consumer jvmTest` 即可测试本地源码。添加 `-PkapkVersion=0.2.6` 可改用已发布的模块，再添加 `-PkapkAccelerated` 可启用扩展。
+[接入示例](samples/consumer/src/commonMain/kotlin/Example.kt)支持本地源码和已发布的依赖。在 kapk 仓库根目录执行 `./gradlew -p samples/consumer jvmTest` 即可测试本地源码。添加 `-PkapkVersion=0.2.7` 可改用已发布的模块，再添加 `-PkapkAccelerated` 可启用扩展。
 
 ## 选择 API
 
@@ -129,9 +129,32 @@ Android 和 JVM 会在首次符合条件的读取中查找扩展。原生库缺�
 
 ## 构建与测试
 
-准备 JDK 17、Android SDK Platform 36、Chrome，以及运行 Android API 24 或更高版本的设备或模拟器。将 `ANDROID_HOME` 指向 SDK 目录，用 `adb devices` 选择设备。Apple 相关任务需要使用 Apple 芯片的 Mac 和 Xcode，iOS 测试还需要模拟器运行时。
+**构建与测试环境**
 
-从源码构建扩展还需要 Python 3.12+、Git 和 curl。构建 Android 版本需要 Android NDK 27.0.12077973。交叉编译 Linux 和 Windows 版本时需要 Zig 0.14.1，构建桌面 JAR 也包含这一步。可在 Python 环境中运行 `python3 -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt` 安装指定版本的 Zig，或将 `KAPK_ZIG` 指向 Zig 可执行文件。
+- JDK 25 用于构建并提供 JNI 头文件。Android 与桌面 JVM 产物仍兼容 Java 17 字节码。
+- Android SDK Platform 36。将 `ANDROID_HOME` 指向 SDK 目录。
+- Chrome 用于浏览器测试。
+- Android 设备或模拟器需运行 API 24 或更高版本。运行 `adb devices` 查看可选设备。
+
+**Apple 平台额外要求**
+
+- 搭载 Apple 芯片的 Mac
+- Xcode
+- iOS 模拟器运行时（仅 iOS 测试需要）
+
+**从源码构建 kapk-libdeflate 所需的额外工具**
+
+- Python 3.12+
+- Git
+- curl
+- Android NDK 27.0.12077973（构建 Android 版本时需要）
+- Zig 0.17.1（交叉编译 Linux 和 Windows 版本时需要，构建桌面 JAR 也包含这一步）
+
+将 `KAPK_ZIG` 指向 Zig 可执行文件，或在 Python 环境中运行以下命令安装指定版本的 Zig。
+
+```sh
+python3 -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt
+```
 
 构建过程会下载并校验 [libdeflate 1.27](kapk-libdeflate/native/README.md)。使用 Maven 依赖的项目无需安装这些额外工具。只构建核心模块时，在任务名称前加上 `:`，例如 `./gradlew :jvmTest`。
 
@@ -459,11 +482,34 @@ for (entry in libs) {
 
 ### 显式读取 ELF 部分结果
 
-从 0.2.6 开始，使用 `apk.elfLayoutEvidence(entry)` 或 `view.layoutEvidence()` 读取类型、声明的最小加载段对齐和独立的 ZIP 存储偏移。文件版本或头部大小异常时不会跟随头中的偏移。程序头残缺时只读取完整记录。无效加载段中声明的对齐值仍可能保留，不能据此断定支持 16 KiB 页面。
+从 0.2.7 开始，使用 `apk.elfLayoutEvidence(entry)` 或 `view.layoutEvidence()` 读取类型、声明的最小加载段对齐和独立的 ZIP 存储偏移。文件版本或头部大小异常时不会跟随头中的偏移。程序头残缺时只读取完整记录。无效加载段中声明的对齐值仍可能保留，不能据此断定支持 16 KiB 页面。
 
 在 `withElfDetails` 或 `Elf.withDetails` 里，可单独选择 `view.recoverNeeded()` 和 `view.recoverSymbols(visitor = visitor)`。缺少 `DT_STRSZ` 时必须有唯一的文件映射，字符串不得越过加载段的文件范围。越界的普通符号节索引只用于判断是否非零，不会用它访问节表。其他边界、预算和取消检查仍然生效。
 
 恢复时返回带原因的 `ParseResult.Partial`。使用 `valueOrNull()` 接受部分结果并检查 `issues`。失败时丢弃回调已收集的符号。默认严格查询保持原有行为。
+
+### 从 JVM 或 Android 流读取 ELF（0.2.7）
+
+如果 ZIP 实现已经选中了某个条目，可以把解压后的流直接交给 kapk，保留重复名称或改名条目的选择结果。每次查询使用一个新流，由调用方通过 `use` 关闭。
+
+```kotlin
+val layout = zip.getInputStream(entry).use { input ->
+    Elf.layoutEvidence(input, entry.size)
+}
+val detail = zip.getInputStream(entry).use { input ->
+    Elf.withDetails(input, entry.size.takeIf { it >= 0 }, temporaryDirectory = privateDir) { view ->
+        view.recoverNeeded().flatMap { names ->
+            view.recoverSymbols(visitor = visitor).map { summary -> names to summary }
+        }
+    }
+}
+```
+
+布局只读取头部所需的前缀。若长度为负，读取前返回 `UNSUPPORTED`。前缀受 `maxBufferBytes` 限制，无法验证尾部和 CRC，也无法推断 ZIP 数据偏移。
+
+详情读取完整条目。长度未知时传入 `null`，已知时必须与实际长度一致。为了确认结束位置，达到上限后可能再探测一个字节。解压后的流同时受 `inputBytes` 和 `outputBytes` 限制。内存阈值取 1 MiB 与 `maxBufferBytes` 中的较小值。超过阈值时，只有提供私有目录才会临时转存，否则返回 `BUDGET`。读取器在成功、失败或取消时关闭并尝试删除临时文件。
+
+流查询以及 `File` 和 `ByteArray` 的 `withDetails` 重载支持 `checkCancelled` 回调。遍历表项和复制数据时可抛出 `CancellationException`。每次复制最多 4 KiB，已经阻塞的读取需要先返回。失败后请用新流重试。
 
 ### 按需读取 ELF 详情
 
@@ -652,7 +698,7 @@ Android 和 JVM 默认使用 `Inflater`，Kotlin/Native 使用 zlib，浏览器 
 
 测试时文件缓存已预热。每次重新打开归档的测试都计入打开和关闭归档的时间。P50 表示中位数，P95 表示第 95 百分位数。每行对应一个 APK，破折号表示该项未测量。
 
-**kapk 0.2.6**　[ELF 部分结果与压缩布局读取优化](benchmarks/market/elf/README.md#prefix-and-evidence-comparison)
+**kapk 0.2.7**　[ELF 部分结果与压缩布局读取优化](benchmarks/market/elf/README.md#prefix-and-evidence-comparison)
 
 **kapk 0.2.5**　[编译 XML 与 ELF 详情](benchmarks/market/elf/README.md)
 

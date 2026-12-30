@@ -7,6 +7,8 @@ val dependencyVersion = providers.gradleProperty("kapkVersion").orNull?.let { ":
 
 val benchmark = providers.gradleProperty("benchmark").isPresent
 
+kotlin { jvmToolchain(25) }
+
 android {
     namespace = "dev.kapk.probe"
     compileSdk = 36

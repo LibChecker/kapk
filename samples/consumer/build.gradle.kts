@@ -7,13 +7,19 @@ val accelerated = providers.gradleProperty("kapkAccelerated").isPresent
 val kapkVersion = providers.gradleProperty("kapkVersion").orNull
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(25)
     android {
         namespace = "dev.kapk.sample"
         compileSdk = 36
         minSdk = 24
+        compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
-    jvm()
+    jvm {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+            freeCompilerArgs.add("-Xjdk-release=17")
+        }
+    }
     val mac = macosArm64()
     if (accelerated && providers.gradleProperty("kapk.decoderBenchmark").isPresent) {
         mac.binaries.executable { entryPoint = "dev.kapk.sample.main" }

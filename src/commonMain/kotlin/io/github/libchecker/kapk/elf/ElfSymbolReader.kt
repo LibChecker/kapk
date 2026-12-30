@@ -17,7 +17,6 @@ import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.checkRange
 import io.github.libchecker.kapk.userCallback
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolLimits) {
     private var symbolsLeft = limits.maxSymbols
@@ -48,7 +47,7 @@ internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolL
         val memory = (input as? MemoryInput)?.cursor()
         val pages = input as? DexPageInput
         for (i in 1 until count) {
-            context.ensureActive()
+            header.checkActive(context)
             val record = section(i)
             record.skip(4)
             val kind = when (record.u32()) {
@@ -60,7 +59,7 @@ internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolL
             val table = ElfSymbolTable(i, kind)
             val stopped = ElfSymbolSummary(true, true.takeIf { static }, false)
             val action = userCallback { visitor.table(table) }
-            context.ensureActive()
+            header.checkActive(context)
             when (action) {
                 ElfTableAction.STOP -> return stopped
                 ElfTableAction.SKIP -> continue
@@ -84,7 +83,7 @@ internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolL
             checkRange(size, base, bytes)
             var at = start
             while (at < start + length) {
-                context.ensureActive()
+                header.checkActive(context)
                 if (symbolsLeft-- <= 0) throw BudgetExceeded(Limit.ENTRIES)
                 // Finish the fixed record before reusing the cursor for its variable-length name.
                 val symbol = when {
@@ -127,7 +126,7 @@ internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolL
                 }
                 val value = ElfSymbol(table, name, info ushr 4, info and 15, sectionIndex != 0)
                 val more = userCallback { visitor.symbol(value) }
-                context.ensureActive()
+                header.checkActive(context)
                 if (!more) return stopped
             }
         }
@@ -138,7 +137,7 @@ internal class ElfSymbolReader(private val header: ElfHeader, limits: ElfSymbolL
         val limit = minOf(available, bytesLeft.toLong(), 65536L).toInt()
         var n = 0
         while (n < limit) {
-            currentCoroutineContext().ensureActive()
+            header.checkActive(currentCoroutineContext())
             val block = header.input.read(offset + n, minOf(128, limit - n))
             while (block.remaining != 0) {
                 if (block.readU8() == 0) {

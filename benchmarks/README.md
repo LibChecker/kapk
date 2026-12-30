@@ -8,7 +8,7 @@ and browser range changes on the same inputs.
 
 ## Compare readers on Android
 
-Use a separate verification checkout of kapk with a JDK 17 toolchain, a
+Use a separate verification checkout of kapk with a JDK 25 toolchain, a
 connected Android device and a local LibChecker checkout. The comparison
 uses the original LibChecker readers at a specified Git commit. It stages
 only the required files under the ignored build directory. Local edits in

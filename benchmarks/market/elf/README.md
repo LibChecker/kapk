@@ -81,6 +81,17 @@ and 274,404 DEX bytes. The class stream consumer grew from 295,028 to
 295,036 bytes (159,537 to 159,554 with zlib-9). None calls ELF directly.
 The core AAR grew from 1,282,012 to 1,302,179 bytes.
 
+### Selected platform streams
+
+Run `./gradlew :jvmTest --tests '*StreamComparisonTest' -Pkapk.marketBenchmark=migration`
+with the same comparison JAR and local APKs. This separate correctness
+check supplies independently opened JDK ZIP streams for the same selected
+record to each reader, including stored entries. It compares type, minimum
+declared alignment, dependencies, ordered exports and static table state.
+All 777 matched after normalizing failures. The 16 layout failures and 18
+detail failures remained failures. No temporary files remained after each
+APK. The timing table above measures the archive API only.
+
 ## Optimized detail query
 
 The [paired detail results](paired.csv) compare two unpublished builds
@@ -378,7 +389,7 @@ queries are Kotlin APIs. No new npm wrapper is implied.
 
 ## Reproduce
 
-Use a local LibChecker checkout, JDK 17, Python 3.10+, Android SDK build
+Use a local LibChecker checkout, JDK 25, Python 3.10+, Android SDK build
 tools 37.0.0 and a populated Gradle cache. Run from the kapk root.
 The helper builds a local test JAR with no-op logging and a package
 bridge. Only the migration benchmark configuration uses this JAR.

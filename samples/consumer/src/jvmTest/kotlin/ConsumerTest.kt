@@ -21,6 +21,29 @@ private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
 }
 
 class ConsumerTest {
+    @Test fun borrowedStreamMatchesArrayAndFile() = runTest {
+        val raw = elf64Fixture()
+        val poll = { Unit }
+        val fromBytes = Elf.withDetails(raw, checkCancelled = poll) { it.layoutEvidence() }
+        raw.inputStream().use {
+            assertEquals(fromBytes, Elf.layoutEvidence(it, raw.size.toLong(), checkCancelled = poll))
+        }
+        val file = File.createTempFile("kapk-stream", ".so")
+        try {
+            file.writeBytes(raw)
+            val fromFile = Elf.withDetails(file, checkCancelled = poll) { it.recoverSymbols { true } }
+            file.inputStream().use { stream ->
+                val result = Elf.withDetails(stream, size = null, options = ApkOptions(maxBufferBytes = 512),
+                    temporaryDirectory = file.parentFile, checkCancelled = poll) { view ->
+                    view.recoverNeeded().flatMap { view.recoverSymbols { true } }
+                }
+                assertEquals(fromFile, result)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun formattedXmlAndScopedElfUsePublicTypes() = runTest {
         Apk.open(baseApk()).use { apk ->
             val xml = apk.readEntry("AndroidManifest.xml").getOrThrow()

@@ -26,10 +26,9 @@ permissions:
 concurrency: publish-${{ inputs.tag || github.ref_name }}
 
 jobs:
-  # A tag can restore default-branch caches, but cannot reuse another tag's cache.
-  warm:
+  verify:
     if: github.repository == 'LibChecker/kapk' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,14 +38,14 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '25'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: &native
+        with:
           path: ~/.konan/dependencies
           key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle.kts', 'kapk-libdeflate/native/requirements.txt') }}
       - &python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.15'
       - &toolchain
@@ -58,14 +57,12 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
           kapk-libdeflate/native/check.sh
-      - &stage
-        name: Stage both modules and verify consumers
+      - name: Check JVM, Android and Linux builds
         run: |
-          version=$(sed -n 's/^version=//p' gradle.properties)
-          repo="$RUNNER_TEMP/maven"
-          ./gradlew --max-workers=3 -Dmaven.repo.local="$repo" jvmTest macosArm64Test publishToMavenLocal
-          python3 sdk/checks/maven.py "$repo" "$version"
-          sdk/checks/consumer.sh "$version" "$repo"
+          ./gradlew --max-workers=3 jvmTest testAndroidHostTest assembleAndroidMain linuxX64Test
+          ./gradlew --max-workers=3 -p samples/consumer jvmTest compileAndroidMain compileKotlinLinuxX64 compileKotlinJs compileKotlinWasmJs
+          ./gradlew --max-workers=3 -p samples/consumer -PkapkAccelerated jvmTest linuxX64Test
+          ./gradlew --max-workers=3 -p samples/accelerator assemblePlainRelease assembleAcceleratedRelease
 
   publish:
     if: >-
@@ -74,6 +71,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # Only full releases need xcrun for Apple static libraries and both macOS JNI binaries.
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -94,11 +92,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: true
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with: *native
       - *python
       - *toolchain
-      - *stage
+      - name: Stage both modules and verify consumers
+        run: |
+          version=$(sed -n 's/^version=//p' gradle.properties)
+          repo="$RUNNER_TEMP/maven"
+          ./gradlew --max-workers=3 -Dmaven.repo.local="$repo" jvmTest macosArm64Test publishToMavenLocal
+          python3 sdk/checks/maven.py "$repo" "$version"
+          sdk/checks/consumer.sh "$version" "$repo"
       - name: Publish all targets to GitHub Packages
         env:
           ORG_GRADLE_PROJECT_githubPackagesUsername: ${{ github.actor }}

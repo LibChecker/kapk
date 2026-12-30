@@ -13,7 +13,6 @@ import io.github.libchecker.kapk.io.BudgetExceeded
 import io.github.libchecker.kapk.io.Limit
 import io.github.libchecker.kapk.io.checkRange
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 /** Uses program headers only, including on stripped shared objects. */
 internal class ElfReader(private val header: ElfHeader) {
@@ -78,7 +77,7 @@ internal class ElfReader(private val header: ElfHeader) {
         else checkRange(size, phoff, count.toLong() * stride)
         val context = currentCoroutineContext()
         repeat(count) { i ->
-            context.ensureActive()
+            header.checkActive(context)
             val fields = input.read(phoff + i.toLong() * stride, if (wide) 56 else 32)
             val kind = fields.u32()
             if (kind != 1L && (layoutOnly || kind != 2L && (!includeNotes || kind != 4L))) return@repeat
@@ -124,7 +123,7 @@ internal class ElfReader(private val header: ElfHeader) {
     private suspend fun notes(start: Long, end: Long) = with(header) {
         var at = start
         while (at < end) {
-            currentCoroutineContext().ensureActive()
+            header.checkActive(currentCoroutineContext())
             if (--notesLeft < 0) throw BudgetExceeded(Limit.NODES)
             require(end - at >= 12)
             val note = input.read(at, 12)
@@ -155,7 +154,7 @@ internal class ElfReader(private val header: ElfHeader) {
         var terminated = false
         val offsets = mutableListOf<Long>()
         for (i in 0 until count) {
-            currentCoroutineContext().ensureActive()
+            header.checkActive(currentCoroutineContext())
             val record = input.read(segment.start + i * stride, stride)
             when (record.word()) {
                 0L -> {
@@ -196,7 +195,7 @@ internal class ElfReader(private val header: ElfHeader) {
         val limit = minOf(bytes - relative, 65536L, stringBytesLeft.toLong()).toInt()
         var position = 0
         while (position < limit) {
-            currentCoroutineContext().ensureActive()
+            header.checkActive(currentCoroutineContext())
             val width = minOf(256, limit - position)
             val block = input.read(start + relative + position, width)
             while (block.remaining > 0) {

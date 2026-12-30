@@ -28,6 +28,9 @@ fun interface ElfSymbolVisitor {
 class ElfDetails internal constructor(private var header: ElfHeader?, private val storedOffset: Long?) {
     private fun active() = checkNotNull(header) { "ELF view closed" }
     internal fun close() { header = null }
+    internal fun onCheck(checkCancelled: () -> Unit) {
+        active().checkCancelled = checkCancelled
+    }
 
     suspend fun layout(): ParseResult<ElfLayout> = parse { ElfReader(active()).layout(storedOffset) }
     suspend fun recoverLayout(): ParseResult<ElfLayout> = parse { ElfReader(active()).layout(storedOffset, it) }

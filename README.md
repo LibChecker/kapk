@@ -1,6 +1,6 @@
 # kapk
 
-[![GitHub Packages 0.2.6](https://img.shields.io/badge/GitHub_Packages-0.2.6-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.7](https://img.shields.io/badge/GitHub_Packages-0.2.7-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
 
 **English**｜[简体中文](README.zh-CN.md)
@@ -57,7 +57,7 @@ For a Kotlin Multiplatform module, add kapk to `commonMain`.
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.6")
+            implementation("io.github.libchecker:kapk:0.2.7")
         }
     }
 }
@@ -67,7 +67,7 @@ For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.6")
+    implementation("io.github.libchecker:kapk:0.2.7")
 }
 ```
 
@@ -79,7 +79,7 @@ to the same block. Keep the versions aligned. Existing calls such as
 decoder when eligible. The core package alone ships no libdeflate binaries.
 
 ```kotlin
-implementation("io.github.libchecker:kapk-libdeflate:0.2.6")
+implementation("io.github.libchecker:kapk-libdeflate:0.2.7")
 ```
 
 | Target | How the add-on works |
@@ -120,7 +120,7 @@ needs no GitHub credentials.
 
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
 supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
-kapk checkout to test local sources. Add `-PkapkVersion=0.2.6` to resolve
+kapk checkout to test local sources. Add `-PkapkVersion=0.2.7` to resolve
 the published modules and `-PkapkAccelerated` to include the add-on.
 
 ## Choose an API
@@ -164,17 +164,34 @@ It already exports the core API. Link only one framework.
 
 ## Build and test
 
-Use a JDK 17 toolchain, Android SDK Platform 36, Chrome, and an Android
-device or emulator running API 24 or later. Set `ANDROID_HOME` to the SDK
-directory and select a device from `adb devices`. The Apple tasks require
-an Apple silicon Mac and Xcode. The iOS tests also need a simulator runtime.
+**Build and test environment**
 
-Building the add-on from source also requires Python 3.12+, Git, curl,
-Android NDK 27.0.12077973 for Android, and Zig 0.14.1 for Linux and Windows
-cross-compilation, including the desktop JAR. Install the pinned Zig wheel
-in a Python environment with
-`python3 -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt`
-or set `KAPK_ZIG` to the Zig executable. The build downloads and verifies
+- JDK 25 runs the build and provides JNI headers. Android and desktop JVM artifacts retain Java 17 bytecode compatibility.
+- Android SDK Platform 36. Set `ANDROID_HOME` to the SDK directory.
+- Chrome for browser tests
+- Android device or emulator running API 24 or later. Run `adb devices` to list available devices.
+
+**Additional requirements for Apple targets**
+
+- Mac with Apple silicon
+- Xcode
+- iOS simulator runtime for iOS tests only
+
+**Additional tools for building kapk-libdeflate from source**
+
+- Python 3.12+
+- Git
+- curl
+- Android NDK 27.0.12077973 for Android builds
+- Zig 0.17.1 for Linux and Windows cross-compilation, including desktop JAR builds
+
+Set `KAPK_ZIG` to the Zig executable or run the following command in a Python environment to install the pinned Zig wheel.
+
+```sh
+python3 -m pip install --require-hashes --only-binary=:all: -r kapk-libdeflate/native/requirements.txt
+```
+
+The build downloads and verifies
 [libdeflate 1.27](kapk-libdeflate/native/README.md). Maven consumers need
 none of these additional tools. Prefix tasks with `:` to build just the core,
 for example `./gradlew :jvmTest`.
@@ -779,7 +796,7 @@ only the surviving records. Invalid headers, I/O failures and budget
 errors cannot establish partial alignment. Compressed layouts still
 read only the required prefix.
 
-### Opt in to partial ELF evidence (0.2.6)
+### Opt in to partial ELF evidence (0.2.7)
 
 Use `apk.elfLayoutEvidence(entry)` for a single prefix scan when a caller
 can display declarations from damaged files. The same query is available
@@ -828,6 +845,50 @@ up to 4 KiB of compressed input at a time and charge each output block
 of up to 1 KiB. Input budgeting still reserves the entire compressed
 range. Browser and custom sources retain the streaming adapter.
 See the [stream comparison](benchmarks/market/elf/README.md#prefix-and-evidence-comparison).
+
+### Read a selected JVM or Android stream (0.2.7)
+
+If a ZIP provider has already selected a record, pass its decoded stream
+directly. This preserves the provider's choice for duplicate or renamed
+entries. Use a fresh stream for each call. Both queries borrow the stream
+and run on the caller's thread. The caller closes it with `use`.
+
+```kotlin
+val layout = zip.getInputStream(entry).use { input ->
+    Elf.layoutEvidence(input, entry.size)
+}
+val detail = zip.getInputStream(entry).use { input ->
+    Elf.withDetails(input, entry.size.takeIf { it >= 0 }, temporaryDirectory = privateDir) { view ->
+        view.recoverNeeded().flatMap { names ->
+            view.recoverSymbols(visitor = visitor).map { summary -> names to summary }
+        }
+    }
+}
+```
+
+The layout query needs the decoded length. A negative size returns
+`UNSUPPORTED` before the first read. The query retains only the requested
+prefix, capped by `maxBufferBytes`, and never validates the tail or CRC.
+A stored ZIP offset cannot be inferred from an input stream.
+
+The detail query consumes the entire stream. Pass `null` for unknown
+length. A known length must match exactly. The input must end at the
+record boundary. At the limit a single extra byte may be consumed to
+check EOF. Excess bytes never reach the parser. Both `inputBytes` and
+`outputBytes` limit decoded stream data. Supply a private directory to
+allow more than the smaller of 1 MiB and `maxBufferBytes`. Larger known
+inputs go straight to a fresh file. Unknown lengths spill after the
+threshold. Without a directory the query reports `BUDGET`. The reader
+closes the file and attempts deletion on success, failure and cancellation.
+Staged reads use the same independent page budget as standalone files.
+ZIP integrity checks remain the stream provider's responsibility.
+
+Both stream queries and the `File` and `ByteArray` forms of `withDetails`
+accept a `checkCancelled` callback. It can throw `CancellationException`
+during table walks and between copy blocks of at most 4 KiB. An in-flight
+blocking read must return before the next check. A zero-byte bulk read
+falls back to a single-byte read. Retry a failed stream with a fresh
+input. Within a live view each query gets its own cursor and limits.
 
 ### Reuse a bounded ELF input
 
@@ -1115,7 +1176,7 @@ The file cache was warm. Fresh reads include opening and closing the
 archive. P50 is the median and P95 is the 95th percentile. Each row
 represents one APK. A dash marks an unmeasured case.
 
-**kapk 0.2.6**　[Partial ELF evidence and faster compressed layouts](benchmarks/market/elf/README.md#prefix-and-evidence-comparison)
+**kapk 0.2.7**　[Partial ELF evidence and faster compressed layouts](benchmarks/market/elf/README.md#prefix-and-evidence-comparison)
 
 **kapk 0.2.5**　[Compiled XML and ELF details](benchmarks/market/elf/README.md)
 

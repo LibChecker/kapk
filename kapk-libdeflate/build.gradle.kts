@@ -36,11 +36,12 @@ val androidBinaries = tasks.register<BuildJni>("androidBinaries") {
 
 val jvmBinaries = tasks.register<Exec>("jvmBinaries") {
     val dest = layout.buildDirectory.dir("generated/jvmJni")
-    val javaHome = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(17)) }
+    val javaHome = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) }
         .get().metadata.installationPath.asFile
     inputs.files(prepareDecoder)
     inputs.dir("native")
     inputs.property("host", System.getProperty("os.name"))
+    inputs.dir(javaHome.resolve("include"))
     outputs.dir(dest)
     commandLine(python, "native/build.py", "jvm", dest.get().asFile, javaHome)
 }
@@ -52,7 +53,7 @@ extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
 }
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(25)
     android {
         namespace = "io.github.libchecker.kapk.libdeflate"
         compileSdk = 36
@@ -60,7 +61,12 @@ kotlin {
         compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         optimization.consumerKeepRules.files.add(file("consumer-rules.pro"))
     }
-    jvm()
+    jvm {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+            freeCompilerArgs.add("-Xjdk-release=17")
+        }
+    }
     js {
         useEsModules()
         browser { testTask { useKarma { useChromeHeadless() } } }
