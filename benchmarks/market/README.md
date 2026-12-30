@@ -30,6 +30,61 @@ All four manifests and all 154 root DEX entries use DEFLATE. AAPT2
 component counts under `application`. Providers under `queries` are
 visibility requests. They do not count as declared components.
 
+## Entry queries and ELF layout
+
+[Entry query results](entry-queries.csv) use the four inputs above on a
+Pixel 9a (Android 17) and Apple M2 Pro (macOS, OpenJDK 17). The runner
+compares both paths in the same core-only test build. The file cache is
+warm. Fresh measurements include opening the archive and closing it.
+The two indexed measurements build the index once before timing. The
+benchmark raises cumulative budgets only to let queries run repeatedly.
+
+| Case | Baseline | Candidate |
+| --- | --- | --- |
+| `assets` | `findEntries` matching the `assets/` prefix | `entriesWithPrefix` |
+| `suffix` | `findEntries` matching the `.so` suffix | `entriesWithSuffix` |
+| `combined` | Both `lib/` and `.so` in the predicate | `entriesWithSuffix` with a prefix |
+| `prefix12` | `openInputStream` and `readFully` on each SO | `readEntryPrefix` for 12 bytes |
+| `libraries` | `findEntries` applying the standard library path test | `nativeLibraryEntries` |
+| `offsets` | `dataOffset` for each standard library | `dataOffsets` for the same records |
+| `layout` | Buffer each compressed entry before parsing the layout | `elfLayout` on the record |
+| `indexedSuffix` | Same predicate as `suffix` on a reused index | Same suffix shortcut on that index |
+| `indexedLayout` | Same layout baseline on a reused index | Same layout query on that index |
+
+Name and offset scans use selective mode. The prefix and layout workloads
+use the default index. Both layout paths inspect the same ELF fields, use
+paged reads for stored entries and include all 777 paths ending in `.so`.
+The comparison isolates the cost of buffering compressed libraries. The
+full `elf` query also reads notes and dynamic dependencies, so it runs as
+a separate correctness check. Three entries had valid load layouts but
+failed the full reader's note bounds check. No result was dropped from
+the timing comparison.
+
+The runner checks the result after each timer stops. It alternates the
+starting path, with three warmup pairs and 15 measured pairs for most
+cases, 31 for indexed suffix lookup and 11 for each layout workload.
+P95 uses nearest rank. Positive reductions mean a lower median. Counters
+cover cumulative managed allocations, bytes charged against the input
+budget, actual inflated bytes, and a separate untimed pass for file reads
+and directory midpoint reads. Short reads still reserve the entire
+compressed range. RSS is the process high-water mark on Android after
+three layout scans, in a fresh process per input and path.
+
+The [R8 size check](../README.md#r8-size-for-the-same-consumer) used the
+same API 24 configuration and R8 9.5.29 for the core before and after
+adding these APIs. The existing batch consumer grew from 306,188 to
+306,536 raw DEX bytes and from 164,768 to 164,973 bytes with zlib-9.
+That consumer does not call the new APIs. The overview consumer grew
+by 736 raw bytes and 521 compressed bytes.
+
+Use the [Android and JVM instructions](#reproduce-the-android-and-jvm-runs)
+with `paths`, `libraries`, `layout`, `reused` and `entryIo` as the modes.
+Write `android-<mode>.log` and `jvm-<mode>.log` to the same log directory.
+Run Android `reused` in one process per APK and concatenate the four logs.
+For RSS, invoke `MarketMain` once per APK per mode with `layoutFull` and
+`layoutOnly` and save each output as a separate `rss-*.log` file there.
+Run `python3 benchmarks/market/entry_report.py "$out/logs"` for the CSV.
+
 ## Optional libdeflate
 
 [libdeflate.csv](libdeflate.csv) compares the two decoders in the same

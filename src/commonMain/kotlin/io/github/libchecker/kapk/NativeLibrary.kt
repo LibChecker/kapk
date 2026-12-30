@@ -1,5 +1,10 @@
 package io.github.libchecker.kapk
 
+import io.github.libchecker.kapk.zip.AmbiguousEntry
+
+/** STANDARD selects direct .so children of each ABI directory. ASSETS is recursive. ALL accepts any .so path. */
+enum class NativeLibraryScope { STANDARD, ASSETS, ALL }
+
 data class NativeLibrary(
     val path: String,
     val abi: String,
@@ -15,6 +20,49 @@ data class NativeLibrary(
 }
 
 internal val libraryPrefixes = listOf("lib/".encodeToByteArray())
+private val assetPrefixes = listOf("assets/".encodeToByteArray())
+private val librarySuffix = ".so".encodeToByteArray()
+
+/**
+ * Select SO records without opening their local headers. [abi] applies only to STANDARD.
+ * [strictNames] rejects undecodable names, aliases to or from .so and duplicate selected paths.
+ */
+@Throws(Exception::class)
+suspend fun ApkArchive.nativeLibraryEntries(
+    scope: NativeLibraryScope = NativeLibraryScope.STANDARD,
+    abi: String? = null,
+    strictNames: Boolean = false,
+): ParseResult<List<ApkEntry>> = parse {
+    if (abi != null) {
+        require(scope == NativeLibraryScope.STANDARD && abi.isNotEmpty() && abi != "." && abi != ".." &&
+            abi.none { it == '/' || it == '\\' || it == '\u0000' }) { "Expected a single ABI in STANDARD scope" }
+    }
+    val abiPrefix = abi?.let { "lib/$it/" }
+    val names = if (strictNames) mutableSetOf<String>() else null
+    val prefixes = when {
+        strictNames -> null
+        scope == NativeLibraryScope.STANDARD -> libraryPrefixes
+        scope == NativeLibraryScope.ASSETS -> assetPrefixes
+        else -> null
+    }
+    matchingEntries(prefixes = prefixes, suffix = if (strictNames) null else librarySuffix) { entry ->
+        val path = entry.name
+        if (names != null) {
+            requireNotNull(path) { "Undecodable ZIP name at index ${entry.ordinal}" }
+            if (entry.renamedAcrossAsciiSuffix(".so")) {
+                throw ApkException(ParseIssue(IssueKind.AMBIGUOUS, "Renamed library at index ${entry.ordinal}"))
+            }
+        }
+        if (path == null) return@matchingEntries false
+        val selected = when (scope) {
+            NativeLibraryScope.STANDARD -> (abiPrefix == null || path.startsWith(abiPrefix)) && entry.libraryPath() != null
+            NativeLibraryScope.ASSETS -> path.startsWith("assets/") && path.endsWith(".so")
+            NativeLibraryScope.ALL -> path.endsWith(".so")
+        }
+        if (selected && names != null && !names.add(path)) throw AmbiguousEntry(path)
+        selected
+    }
+}
 
 internal fun ApkEntry.libraryPath(): String? {
     val path = name ?: return null

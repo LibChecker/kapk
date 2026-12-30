@@ -22,7 +22,18 @@ private class PrefixComplete : Exception()
 /** A prefix says nothing about the entry's trailing data or CRC. */
 internal suspend fun ApkArchive.prefix(entry: ApkEntry, length: Int, header: BinaryReader? = null): ByteArray {
     val size = minOf(entry.size, length.toLong()).toInt()
-    if (entry.method == 0) return zip.storedSource(entry, header).window(0, size).readBytes(size)
+    if (entry.isStored) {
+        val source = zip.storedSource(entry, header)
+        if (size <= source.maxWindowBytes) return source.window(0, size).readBytes(size)
+        val result = ByteArray(size)
+        var at = 0
+        while (at < size) {
+            val count = minOf(size - at, source.bytesInPage(at.toLong()))
+            source.window(at.toLong(), count).readInto(result, at, count)
+            at += count
+        }
+        return result
+    }
     val bytes = ByteArray(size)
     var consumed = 0
     try {

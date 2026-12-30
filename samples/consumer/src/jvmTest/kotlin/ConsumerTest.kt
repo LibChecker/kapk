@@ -21,6 +21,20 @@ private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
 }
 
 class ConsumerTest {
+    @Test fun selectedEntriesUseOnlyThePublicApi() = runTest {
+        val bytes = zip("assets/a.so" to byteArrayOf(1, 2, 3), "lib/x86/demo.so" to byteArrayOf(4))
+        Apk.open(bytes, ApkOptions(selective = true)).use { apk ->
+            val file = apk.entriesWithPrefix("assets/").getOrThrow().single()
+            assertEquals(file.name, apk.entriesWithSuffix(".so", "assets/").getOrThrow().single().name)
+            assertContentEquals(byteArrayOf(1, 2), apk.readEntryPrefix(file, 2).getOrThrow())
+            assertEquals(2, apk.nativeLibraryEntries(NativeLibraryScope.ALL).getOrThrow().size)
+            assertTrue(apk.dataOffsets(listOf(file)).getOrThrow().getValue(file) > 0)
+            assertEquals(IssueKind.MALFORMED, apk.elf(file).issues.single().kind)
+            assertEquals(IssueKind.MALFORMED, apk.elfLayout(file).issues.single().kind)
+            assertTrue(libraryLayouts(apk, "arm64-v8a").isEmpty())
+        }
+    }
+
     @Test fun legacyZipStream() = runTest {
         val output = ByteArrayOutputStream()
         val payload = ByteArray(150000) { (it * 11).toByte() }

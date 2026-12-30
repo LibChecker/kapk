@@ -7,9 +7,73 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ElfTest {
+    @Test fun layoutsMatchBothWidthsAndKeepDuplicateRecordsSeparate() = runTest {
+        val f = ZipFixture(
+            member("a.so", elf32Fixture(), true),
+            member("a.so", elf64Fixture()),
+        )
+        val apk = Apk.open(f.bytes)
+        val first = apk.use {
+            val entries = apk.entries().getOrThrow()
+            assertEquals(IssueKind.AMBIGUOUS, apk.elfLayout("a.so").issues.single().kind)
+            assertEquals(IssueKind.MISSING, apk.elfLayout("b.so").issues.single().kind)
+            for (entry in entries) {
+                val full = apk.elf(entry).getOrThrow()
+                val layout = apk.elfLayout(entry).getOrThrow()
+                val offset = if (entry.isStored) apk.dataOffset(entry).getOrThrow() else null
+                assertEquals(ElfLayout(full.bits, full.littleEndian, full.type, full.machine, full.loads, offset), layout)
+                assertEquals(full.loads.minOf { it.alignment }, layout.minLoadAlignment)
+                assertEquals(full.loadAligned16KiB, layout.loadAligned16KiB)
+                assertEquals(offset?.takeLowestOneBit(), layout.zipAlignment)
+                assertEquals(offset?.let { pos -> pos % 16384 == 0L }, layout.zipAligned16KiB)
+            }
+            entries.first()
+        }
+        assertFailsWith<IllegalStateException> { apk.elfLayout(first) }
+        Apk.open(f.bytes).use {
+            assertEquals(IssueKind.MALFORMED, it.elfLayout(first).issues.single().kind)
+            assertEquals(IssueKind.MALFORMED, it.elf(first).issues.single().kind)
+        }
+    }
+
+    @Test fun layoutSkipsNotesAndTailAndLimitsOnlyTheRequiredPrefix() = runTest {
+        val bytes = elf64Fixture().patch(0x238 + 4, 999999).copyOf(60000)
+        val f = ZipFixture(member("a", bytes, true))
+        Apk.open(f.bytes, ApkOptions(maxBufferBytes = 1024)).use {
+            val layout = it.elfLayout("a").getOrThrow()
+            assertEquals(3, layout.loads.size)
+            assertNull(layout.storedDataOffset)
+            assertEquals(IssueKind.BUDGET, it.elf("a").issues.single().kind)
+        }
+        Apk.open(f.bytes).use {
+            assertTrue(it.elfLayout("a").isComplete)
+            assertEquals(IssueKind.MALFORMED, it.elf("a").issues.single().kind)
+        }
+        for (limits in listOf(ApkOptions(maxBufferBytes = 63), ApkOptions(outputBytes = 1))) {
+            Apk.open(f.bytes, limits).use {
+                assertEquals(IssueKind.BUDGET, it.elfLayout("a").issues.single().kind)
+            }
+        }
+    }
+
+    @Test fun layoutHandlesExtendedCountsAndCrossPageHeaders() = runTest {
+        val raw = elf64Fixture()
+        val moved = raw.copyOf(12000).patch(32, 4083, 8).patch(40, 9000, 8)
+            .patch(56, 0xffff, 2).patch(58, 64, 2).patch(9000 + 44, raw[56].toLong())
+        raw.copyInto(moved, 4083, 64, 64 + raw[56] * 56)
+        val f = ZipFixture(member("stored", moved), member("compressed", moved, true))
+        Apk.open(f.bytes).use {
+            val loads = Elf.read(raw).getOrThrow().loads
+            assertEquals(loads, it.elfLayout("stored").getOrThrow().loads)
+            assertEquals(loads, it.elfLayout("compressed").getOrThrow().loads)
+        }
+    }
+
     @Test
     fun armElf32AndAarch64Elf64MatchLlvmReadelf() = runTest {
         val arm = Elf.read(elf32Fixture()).getOrThrow()
@@ -68,6 +132,12 @@ class ElfTest {
         assertEquals(true, info.loadAligned16KiB)
         be(60, 4096)
         assertEquals(false, Elf.read(data).getOrThrow().loadAligned16KiB)
+        Apk.open(ZipFixture(member("be", data, true)).bytes).use {
+            val layout = it.elfLayout("be").getOrThrow()
+            assertEquals(false, layout.littleEndian)
+            assertEquals(16384L, layout.minLoadAlignment)
+            assertEquals(false, layout.loadAligned16KiB)
+        }
     }
 
     @Test

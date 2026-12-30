@@ -1,6 +1,7 @@
 package io.github.libchecker.kapk.elf
 
 import io.github.libchecker.kapk.ElfInfo
+import io.github.libchecker.kapk.ElfLayout
 import io.github.libchecker.kapk.LoadSegment
 import io.github.libchecker.kapk.binary.BinaryInput
 import io.github.libchecker.kapk.binary.checkedInt
@@ -15,6 +16,8 @@ import kotlinx.coroutines.ensureActive
 internal class ElfReader(private val input: BinaryInput, private val size: Long) {
     private var little = true
     private var wide = true
+    private var type = 0
+    private var machine = 0
     private val loads = mutableListOf<LoadSegment>()
     private var dynamic: Range? = null
     private var buildId: String? = null
@@ -40,6 +43,17 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
     }
 
     suspend fun read(): ElfInfo {
+        readHeaders(layoutOnly = false)
+        dynamic?.let { dependencies(it) }
+        return ElfInfo(if (wide) 64 else 32, little, type, machine, loads, soname, needed, buildId)
+    }
+
+    suspend fun layout(storedDataOffset: Long?): ElfLayout {
+        readHeaders(layoutOnly = true)
+        return ElfLayout(if (wide) 64 else 32, little, type, machine, loads, storedDataOffset)
+    }
+
+    private suspend fun readHeaders(layoutOnly: Boolean) {
         val ident = input.read(0, 16)
         require(ident.readU32Le() == 0x464c457fL) { "Invalid ELF magic" }
         val elfClass = ident.readU8()
@@ -49,8 +63,8 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
         little = encoding == 1
         val headerSize = if (wide) 64 else 52
         val header = input.read(16, headerSize - 16)
-        val type = header.u16()
-        val machine = header.u16()
+        type = header.u16()
+        machine = header.u16()
         require(header.u32() == 1L)
         header.skip(if (wide) 8 else 4)
         val phoff = header.word()
@@ -73,7 +87,7 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
             context.ensureActive()
             val fields = input.read(phoff + i.toLong() * stride, if (wide) 56 else 32)
             val kind = fields.u32()
-            if (kind != 1L && kind != 2L && kind != 4L) return@repeat
+            if (kind != 1L && (layoutOnly || kind != 2L && kind != 4L)) return@repeat
             var flags = if (wide) fields.u32().toInt() else 0
             val offset = fields.word()
             val address = fields.word()
@@ -96,8 +110,6 @@ internal class ElfReader(private val input: BinaryInput, private val size: Long)
                 4L -> notes(offset, offset + fileSize)
             }
         }
-        dynamic?.let { dependencies(it) }
-        return ElfInfo(if (wide) 64 else 32, little, type, machine, loads, soname, needed, buildId)
     }
 
     private suspend fun notes(start: Long, end: Long) {

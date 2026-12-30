@@ -1,7 +1,9 @@
 # kapk
 
-[![GitHub Packages 0.2.3](https://img.shields.io/badge/GitHub_Packages-0.2.3-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
+[![GitHub Packages 0.2.4](https://img.shields.io/badge/GitHub_Packages-0.2.4-0969da?logo=github)](https://github.com/LibChecker/kapk/packages/3501384)
 [![Maven publication](https://github.com/LibChecker/kapk/actions/workflows/publish.yml/badge.svg)](https://github.com/LibChecker/kapk/actions/workflows/publish.yml)
+
+**English**｜[简体中文](README.zh-CN.md)
 
 kapk is a read-only APK parser for Kotlin Multiplatform. Read a manifest,
 resolve a resource, inspect a native library, or list DEX declarations
@@ -10,7 +12,7 @@ queries with one ZIP32 or ZIP64 index.
 
 The parser runs independently of Android framework services.
 
-[Optional libdeflate](#optional-libdeflate) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Kotlin examples](samples/consumer/src/commonMain/kotlin/Example.kt)
+[Optional libdeflate](#optional-libdeflate)｜[Architecture](#architecture)｜[Benchmarks](#benchmarks)｜[Kotlin examples](samples/consumer/src/commonMain/kotlin/Example.kt)
 
 ## Install from GitHub Packages
 
@@ -55,7 +57,7 @@ For a Kotlin Multiplatform module, add kapk to `commonMain`.
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.libchecker:kapk:0.2.3")
+            implementation("io.github.libchecker:kapk:0.2.4")
         }
     }
 }
@@ -65,7 +67,7 @@ For an Android or JVM module, use the same coordinate in `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.libchecker:kapk:0.2.3")
+    implementation("io.github.libchecker:kapk:0.2.4")
 }
 ```
 
@@ -77,7 +79,7 @@ to the same block. Keep the versions aligned. Existing calls such as
 decoder when eligible. The core package alone ships no libdeflate binaries.
 
 ```kotlin
-implementation("io.github.libchecker:kapk-libdeflate:0.2.3")
+implementation("io.github.libchecker:kapk-libdeflate:0.2.4")
 ```
 
 | Target | How the add-on works |
@@ -118,10 +120,12 @@ needs no GitHub credentials.
 
 The [consumer sample](samples/consumer/src/commonMain/kotlin/Example.kt)
 supports both paths. Run `./gradlew -p samples/consumer jvmTest` from the
-kapk checkout to test local sources. Add `-PkapkVersion=0.2.3` to resolve
+kapk checkout to test local sources. Add `-PkapkVersion=0.2.4` to resolve
 the published modules and `-PkapkAccelerated` to include the add-on.
 
 ## Choose an API
+
+[Overview](#read-an-apk-overview)｜[Manifest](#read-a-manifest)｜[ZIP entries](#inspect-zip-entries)｜[Resources](#resolve-resources)｜[Compiled XML](#read-compiled-xml)｜[APK sets](#inspect-a-set-of-apks)｜[DEX and ELF](#inspect-dex-and-elf)
 
 | Task | Kotlin entry point |
 | --- | --- |
@@ -335,11 +339,36 @@ result.getOrThrow()
 
 ## Inspect ZIP entries
 
-`apk.entries()` builds the shared index in central directory order. Use
-`apk.findEntries { it.name?.endsWith(".so") == true }` to keep only matching
-entries. With `ApkOptions(selective = true)`, a filter can scan the directory
-without building the index. A null name means decoding failed. `rawName()`
-returns a copy of the original bytes.
+`apk.entries()` builds the shared index in central directory order.
+For custom filters, use `apk.findEntries { it.name?.endsWith(".so") == true }`.
+With `ApkOptions(selective = true)`, a filter can scan the directory without
+building the index. A null name means decoding failed. `rawName()` returns
+a copy of the original bytes.
+
+Entry shortcuts, batch offsets and ELF layout queries require kapk 0.2.4 or later.
+
+```kotlin
+val allSo = apk.entriesWithSuffix(".so").getOrThrow()
+val assets = apk.entriesWithPrefix("assets/").getOrThrow()
+val fonts = apk.entriesWithSuffix(".ttf", prefix = "assets/").getOrThrow()
+val offsets = apk.dataOffsets(allSo).getOrThrow()
+for (entry in allSo) {
+    val magic = apk.readEntryPrefix(entry, 4).getOrThrow()
+    println("${entry.name} at ${offsets.getValue(entry)}: ${magic.toHexString()}")
+}
+```
+
+Prefix and suffix filters match the full decoded path literally and
+case-sensitively. They skip undecodable names, preserve duplicate records
+and include matching directory entries. Include the final slash to match
+a directory boundary. An empty filter matches every decodable name.
+
+`readEntryPrefix` accepts a name or an entry and returns exactly the
+requested bytes. A negative length or a length beyond the entry fails
+with `MALFORMED`. The buffer and I/O budgets still apply. A prefix does
+not certify the CRC of the entire entry. `dataOffsets` returns a map keyed
+by the supplied entry objects in request order. A foreign entry or a bad
+local header fails the batch without returning a partial map.
 
 Use `ApkOptions(selective = true)` for a one-off call to `dexFiles()`,
 `nativeLibraries()` or `signingInfo()`. Use `overview()` to get all three
@@ -533,6 +562,8 @@ Neither path extracts files to disk.
 
 ## Inspect DEX and ELF
 
+[ELF layout](#native-library-entries-and-elf-layout)｜[Selected values](#read-selected-dex-values)｜[Method bodies](#inspect-method-bodies)｜[Batch queries](#batch-dex-queries)｜[JVM read-ahead](#optional-read-ahead-on-desktop-jvm)
+
 - `apk.dexFiles()` lists root multidex entries and header counts, including
   logical files in DEX 041 containers. A header read does not verify the
   entire file.
@@ -594,6 +625,47 @@ Dex.visitFiles(buffer, byteCount = length) { view ->
     DexFileVisit.CONTINUE
 }.getOrThrow()
 ```
+
+### Native library entries and ELF layout
+
+Use `nativeLibraryEntries` to select records
+without reading local headers or ELF contents. `STANDARD` selects direct
+`.so` children of `lib/<abi>/` and accepts an optional exact ABI.
+`ASSETS` searches recursively under `assets/`. `ALL` matches every `.so`
+path, including files that may turn out to contain no ELF data.
+
+```kotlin
+val libs = apk.nativeLibraryEntries(abi = "arm64-v8a", strictNames = true).getOrThrow()
+val bundled = apk.nativeLibraryEntries(NativeLibraryScope.ASSETS).getOrThrow()
+for (entry in libs) {
+    val result = apk.elfLayout(entry)
+    val layout = result.getOrNull()
+    if (layout == null) {
+        println(entry.name to result.issues)
+        continue
+    }
+    println(entry.name to layout.minLoadAlignment)
+    println(layout.zipAligned16KiB to layout.loadAligned16KiB)
+}
+```
+
+By default the query preserves duplicates and uses decoded names.
+`strictNames = true` rejects any undecodable name, a Unicode alias that
+changes a path to or from a `.so` name, and duplicate selected paths.
+This check examines names outside the chosen scope too, so a renamed
+library cannot silently disappear.
+
+`elfLayout` accepts a path or an `ApkEntry`. It reads ELF and program
+headers, including `PT_LOAD`, without reading dependency strings or notes.
+Stored entries use paged reads. For compressed entries, the decoded prefix
+needed to reach the headers must fit `maxBufferBytes`. Custom sources must
+also fit the compressed input within that limit. An extended header count
+may require reading up to the first section header.
+`minLoadAlignment` is the smallest `p_align`. `loadAligned16KiB` also
+checks file offsets against virtual addresses. Both are null without
+load segments. `storedDataOffset`, `zipAlignment` and `zipAligned16KiB`
+are null for compressed entries. Use `apk.elf(entry)` for full ELF details
+from a selected record, including dependencies and the build ID.
 
 ### Read selected DEX values
 
@@ -832,10 +904,180 @@ A failed decode never triggers a second attempt with another decoder.
 
 ## Benchmarks
 
-We measured the same four APKs on a Pixel 9a running Android 17 and
-an M2 Pro Mac running OpenJDK 17. Timings show **P50 / P95** unless marked otherwise.
+We measured the same four APKs on a Pixel 9a running Android 17 and a Mac
+with an **Apple M2 Pro** chip. We used the same Mac for all macOS benchmarks
+across OpenJDK 17, Kotlin/Native and headless Chrome.
+
 The file cache was warm. Fresh reads include opening and closing the
-archive.
+archive. P50 is the median and P95 is the 95th percentile. Each row
+represents one APK. A dash marks an unmeasured case.
+
+**kapk 0.2.4**　[ZIP queries and ELF layouts](#zip-queries-and-elf-layouts)
+
+**libdeflate**　[DEX tables](#dex-table-scans-in-milliseconds)｜[Mixed scans](#mixed-dex-scans-in-milliseconds)｜[CPU and memory](#cpu-time-and-memory-on-pixel-9a)｜[Cancellation and size](#cancellation-and-package-size)
+
+**Other tests**　[Fresh reads](#fresh-reads-in-milliseconds)｜[Native and web](#overview-on-native-and-web-targets)｜[Headers and classes](#dex-header-reads-and-class-enumeration)｜[Cache hits](#repeated-basic-reads)
+
+### ZIP queries and ELF layouts
+
+These paired tests use the 0.2.4 core library without libdeflate. Each fresh
+query opens the file, scans one directory and closes the archive. The name
+queries use `ApkOptions(selective = true)`. Each pair returns the same
+ordered results. Times are in milliseconds.
+
+**Find every `.so` path｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Predicate | Pixel 9a<br/>`entriesWithSuffix` | Apple M2 Pro｜JVM<br/>Predicate | Apple M2 Pro｜JVM<br/>`entriesWithSuffix` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 6.81 | 4.98 | 2.57 | 1.76 |
+| QQ | 12.29 | 8.17 | 6.24 | 3.53 |
+| Douyin | 14.67 | 10.28 | 3.41 | 1.93 |
+| Bilibili | 8.34 | 5.27 | 1.87 | 0.92 |
+
+On the initial selective scan, suffix lookup reduced P50 by 26.9–36.8%
+on the Pixel and 31.4–50.4% on the Mac JVM. With a complete index,
+neither path read any more file data. The shortcut took 5.6–7.3% less
+time on the Pixel and about 0.04–0.09 ms more on the Mac JVM.
+
+**ELF layout｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Full buffer | Pixel 9a<br/>`elfLayout` | Apple M2 Pro｜JVM<br/>Full buffer | Apple M2 Pro｜JVM<br/>`elfLayout` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 1250.76 | 28.14 | 1397.27 | 23.75 |
+| QQ | 932.61 | 35.88 | 743.46 | 21.69 |
+| Douyin | 944.15 | 41.97 | 1167.30 | 35.88 |
+| Bilibili | 426.66 | 24.15 | 470.92 | 13.90 |
+
+**ELF layout｜P95 (ms)**
+
+| APK | Pixel 9a<br/>Full buffer | Pixel 9a<br/>`elfLayout` | Apple M2 Pro｜JVM<br/>Full buffer | Apple M2 Pro｜JVM<br/>`elfLayout` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 1284.04 | 28.76 | 1639.42 | 99.94 |
+| QQ | 961.52 | 39.02 | 940.90 | 52.96 |
+| Douyin | 1109.32 | 134.60 | 1346.71 | 63.13 |
+| Bilibili | 450.61 | 24.40 | 606.83 | 24.07 |
+
+Median layout time fell by 94.3–97.8% on the Pixel and 96.9–98.3% on the
+Mac JVM. These savings apply to layout queries alone.
+
+Both variants parse the same ELF headers and load segments. The baseline
+buffers each compressed library in full. `elfLayout` stops once the
+required headers are available. Both use paged reads for stored entries.
+Of 777 paths ending in `.so`, 759 returned layouts and 18 reported invalid
+data. Three valid layouts came from files with malformed ELF notes,
+which the separate full `elf` query still rejects.
+
+**ELF layout｜Peak process RSS (MiB)**
+
+| APK | Pixel 9a<br/>Full buffer | Pixel 9a<br/>`elfLayout` |
+| --- | ---: | ---: |
+| WeChat | 353.9 | 177.3 |
+| QQ | 324.3 | 180.5 |
+| Douyin | 354.6 | 199.3 |
+| Bilibili | 376.6 | 158.8 |
+
+Each Pixel measurement uses a separate process for three scans. RSS
+includes the runtime. The compressed input budget still reserves complete
+ranges even when the decoder reads only a prefix.
+
+<details>
+<summary>Other entry queries, index reuse and memory</summary>
+
+**Find paths under `assets/`｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Predicate | Pixel 9a<br/>`entriesWithPrefix` | Apple M2 Pro｜JVM<br/>Predicate | Apple M2 Pro｜JVM<br/>`entriesWithPrefix` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 7.11 | 4.86 | 2.62 | 2.41 |
+| QQ | 12.33 | 7.49 | 6.79 | 5.90 |
+| Douyin | 14.59 | 9.97 | 3.49 | 2.02 |
+| Bilibili | 8.35 | 6.04 | 1.96 | 1.29 |
+
+**Find `.so` paths under `lib/`｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Predicate | Pixel 9a<br/>Prefix + suffix | Apple M2 Pro｜JVM<br/>Predicate | Apple M2 Pro｜JVM<br/>Prefix + suffix |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 7.11 | 4.52 | 2.67 | 1.54 |
+| QQ | 12.30 | 6.83 | 3.62 | 1.64 |
+| Douyin | 14.89 | 8.97 | 3.38 | 1.87 |
+| Bilibili | 7.87 | 4.25 | 1.99 | 0.89 |
+
+**Read 12 bytes from each SO｜P50 (ms)**
+
+| APK | Pixel 9a<br/>`InputStream` | Pixel 9a<br/>`readEntryPrefix` | Apple M2 Pro｜JVM<br/>`InputStream` | Apple M2 Pro｜JVM<br/>`readEntryPrefix` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 29.47 | 18.93 | 11.89 | 8.94 |
+| QQ | 30.89 | 26.67 | 12.71 | 12.42 |
+| Douyin | 39.47 | 31.67 | 14.95 | 13.81 |
+| Bilibili | 20.27 | 17.67 | 9.09 | 8.82 |
+
+**Select standard native libraries｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Predicate | Pixel 9a<br/>`nativeLibraryEntries` | Apple M2 Pro｜JVM<br/>Predicate | Apple M2 Pro｜JVM<br/>`nativeLibraryEntries` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 7.32 | 4.43 | 2.79 | 2.55 |
+| QQ | 12.09 | 6.98 | 6.10 | 5.20 |
+| Douyin | 15.56 | 9.61 | 3.98 | 2.29 |
+| Bilibili | 8.36 | 4.61 | 2.29 | 1.12 |
+
+**Resolve offsets of standard libraries｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Per entry | Pixel 9a<br/>`dataOffsets` | Apple M2 Pro｜JVM<br/>Per entry | Apple M2 Pro｜JVM<br/>`dataOffsets` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 6.52 | 6.31 | 1.72 | 2.21 |
+| QQ | 9.22 | 10.32 | 3.37 | 3.08 |
+| Douyin | 10.76 | 10.70 | 2.51 | 2.51 |
+| Bilibili | 4.90 | 4.93 | 1.43 | 1.48 |
+
+**Find SO paths on an existing index｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Predicate | Pixel 9a<br/>`entriesWithSuffix` | Apple M2 Pro｜JVM<br/>Predicate | Apple M2 Pro｜JVM<br/>`entriesWithSuffix` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 0.69 | 0.65 | 0.16 | 0.20 |
+| QQ | 1.39 | 1.31 | 0.27 | 0.36 |
+| Douyin | 1.59 | 1.47 | 0.37 | 0.45 |
+| Bilibili | 0.85 | 0.80 | 0.21 | 0.25 |
+
+**Read layouts on an existing index｜P50 (ms)**
+
+| APK | Pixel 9a<br/>Full buffer | Pixel 9a<br/>`elfLayout` | Apple M2 Pro｜JVM<br/>Full buffer | Apple M2 Pro｜JVM<br/>`elfLayout` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 1259.32 | 22.71 | 1018.66 | 12.27 |
+| QQ | 953.37 | 21.82 | 705.55 | 15.32 |
+| Douyin | 928.30 | 26.66 | 780.78 | 15.12 |
+| Bilibili | 424.81 | 16.22 | 380.39 | 8.89 |
+
+**ELF layout｜Median cumulative allocation per scan (MiB)**
+
+| APK | Pixel 9a<br/>Full buffer | Pixel 9a<br/>`elfLayout` | Apple M2 Pro｜JVM<br/>Full buffer | Apple M2 Pro｜JVM<br/>`elfLayout` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 355.6 | 24.3 | 354.1 | 25.1 |
+| QQ | 262.3 | 26.5 | 261.7 | 27.8 |
+| Douyin | 263.8 | 33.1 | 263.0 | 34.5 |
+| Bilibili | 123.8 | 17.9 | 123.3 | 18.6 |
+
+**ELF layout｜File bytes read (MiB)**
+
+| APK | Pixel 9a<br/>Full buffer | Pixel 9a<br/>`elfLayout` | Apple M2 Pro｜JVM<br/>Full buffer | Apple M2 Pro｜JVM<br/>`elfLayout` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 129.15 | 13.16 | 129.15 | 13.16 |
+| QQ | 89.86 | 12.30 | 89.86 | 12.30 |
+| Douyin | 98.18 | 15.09 | 98.18 | 15.09 |
+| Bilibili | 53.38 | 8.60 | 53.38 | 8.60 |
+
+**ELF layout｜Inflated output (MiB)**
+
+| APK | Pixel 9a<br/>Full buffer | Pixel 9a<br/>`elfLayout` | Apple M2 Pro｜JVM<br/>Full buffer | Apple M2 Pro｜JVM<br/>`elfLayout` |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 336.32 | 1.58 | 336.32 | 1.58 |
+| QQ | 241.05 | 1.48 | 241.05 | 1.48 |
+| Douyin | 238.88 | 1.85 | 238.88 | 1.85 |
+| Bilibili | 109.16 | 0.97 | 109.16 | 0.97 |
+
+</details>
+
+Batch offsets simplify collecting records. The timings vary by APK and
+runtime. See [all paired results](benchmarks/market/entry-queries.csv)
+and the [measurement method](benchmarks/market/README.md#entry-queries-and-elf-layout).
 
 ### Full DEX scans with libdeflate
 
@@ -847,57 +1089,145 @@ and CRC, run the query and close the archive. All 154 DEX files matched
 byte for byte. The add-on handled 152 of them. Two Bilibili entries were
 below the 1 MiB threshold.
 
-Times are **P50 / P95 in milliseconds**, rounded to the nearest millisecond.
-The reduction compares unrounded medians. For each APK and query, we ran
-15 pairs on Android and 9 on each Mac runtime.
+Times are rounded to the nearest millisecond. The reduction compares
+unrounded medians. For each APK and query, we ran 15 pairs on Android
+and 9 on each Mac runtime. We measured both the desktop JVM and Kotlin/Native
+on the same Apple M2 Pro Mac.
 
 #### DEX table scans in milliseconds
 
 The query checks a class definition, a pool string and D8/R8 build markers.
 
-| Runtime | APK | System P50 / P95 | libdeflate P50 / P95 | P50 reduction |
-| --- | --- | ---: | ---: | ---: |
-| Pixel 9a | WeChat | 631 / 644 | 381 / 393 | 39.7% |
-| Pixel 9a | QQ | 1,359 / 1,384 | 774 / 790 | 43.0% |
-| Pixel 9a | Douyin | 1,477 / 1,492 | 892 / 908 | 39.6% |
-| Pixel 9a | Bilibili | 956 / 975 | 577 / 597 | 39.6% |
-| Mac JVM | WeChat | 639 / 662 | 281 / 292 | 56.1% |
-| Mac JVM | QQ | 1,406 / 1,443 | 619 / 677 | 56.0% |
-| Mac JVM | Douyin | 1,514 / 1,531 | 678 / 700 | 55.3% |
-| Mac JVM | Bilibili | 985 / 993 | 445 / 559 | 54.8% |
-| macOS Native | WeChat | 339 / 380 | 269 / 328 | 20.8% |
-| macOS Native | QQ | 694 / 700 | 535 / 542 | 22.8% |
-| macOS Native | Douyin | 764 / 768 | 610 / 623 | 20.2% |
-| macOS Native | Bilibili | 545 / 677 | 430 / 447 | 21.0% |
+![DEX table scan · System vs. libdeflate median time](benchmarks/libdeflate/charts/table.svg)
+
+<details>
+<summary>Show detailed timings by platform</summary>
+
+**Median time (P50, ms)**
+
+| Platform | Decoder | WeChat | QQ | Douyin | Bilibili |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pixel 9a · Android | System | 631 | 1,359 | 1,477 | 956 |
+| Pixel 9a · Android | libdeflate | 381 | 774 | 892 | 577 |
+| M2 Pro · macOS JVM | System | 639 | 1,406 | 1,514 | 985 |
+| M2 Pro · macOS JVM | libdeflate | 281 | 619 | 678 | 445 |
+| M2 Pro · macOS Native | System | 339 | 694 | 764 | 545 |
+| M2 Pro · macOS Native | libdeflate | 269 | 535 | 610 | 430 |
+
+**Tail latency (P95, ms)**
+
+| Platform | Decoder | WeChat | QQ | Douyin | Bilibili |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pixel 9a · Android | System | 644 | 1,384 | 1,492 | 975 |
+| Pixel 9a · Android | libdeflate | 393 | 790 | 908 | 597 |
+| M2 Pro · macOS JVM | System | 662 | 1,443 | 1,531 | 993 |
+| M2 Pro · macOS JVM | libdeflate | 292 | 677 | 700 | 559 |
+| M2 Pro · macOS Native | System | 380 | 700 | 768 | 677 |
+| M2 Pro · macOS Native | libdeflate | 328 | 542 | 623 | 447 |
+
+**Reduction in median time**
+
+| Platform | WeChat | QQ | Douyin | Bilibili |
+| --- | ---: | ---: | ---: | ---: |
+| Pixel 9a · Android | 39.7% | 43.0% | 39.6% | 39.6% |
+| M2 Pro · macOS JVM | 56.1% | 56.0% | 55.3% | 54.8% |
+| M2 Pro · macOS Native | 20.8% | 22.8% | 20.2% | 21.0% |
+
+</details>
 
 #### Mixed DEX scans in milliseconds
 
 The query reads Kotlin metadata, checks class prefixes and build markers,
-and inspects string and method operands. On the Pixel, Bilibili fell just
-short of a 30% reduction on the first run. The separate repeat used 21
-pairs and reversed the starting order.
+and inspects string and method operands. On the Pixel, Bilibili took
+29.2% less time at P50. A separate 21-pair repeat reversed the starting
+order and measured a 31.8% reduction.
 
-| Runtime | APK | System P50 / P95 | libdeflate P50 / P95 | P50 reduction |
-| --- | --- | ---: | ---: | ---: |
-| Pixel 9a | WeChat | 711 / 722 | 483 / 493 | 32.0% |
-| Pixel 9a | QQ | 2,095 / 2,844 | 1,398 / 1,790 | 33.3% |
-| Pixel 9a | Douyin | 1,612 / 1,634 | 1,041 / 1,065 | 35.5% |
-| Pixel 9a | Bilibili | 1,239 / 2,588 | 877 / 1,579 | 29.2% |
-| Pixel 9a | Bilibili (repeat) | 1,145 / 1,327 | 781 / 795 | 31.8% |
-| Mac JVM | WeChat | 668 / 688 | 311 / 320 | 53.4% |
-| Mac JVM | QQ | 1,454 / 1,463 | 702 / 709 | 51.7% |
-| Mac JVM | Douyin | 1,556 / 1,561 | 720 / 727 | 53.7% |
-| Mac JVM | Bilibili | 1,044 / 1,069 | 506 / 513 | 51.5% |
-| macOS Native | WeChat | 396 / 408 | 330 / 346 | 16.6% |
-| macOS Native | QQ | 1,115 / 1,580 | 911 / 1,585 | 18.3% |
-| macOS Native | Douyin | 877 / 1,466 | 741 / 1,001 | 15.5% |
-| macOS Native | Bilibili | 730 / 811 | 627 / 762 | 14.2% |
+![Mixed DEX scan · System vs. libdeflate median time](benchmarks/libdeflate/charts/mixed.svg)
 
-#### Memory, cancellation and package size
+<details>
+<summary>Show detailed timings by platform</summary>
 
-On the Pixel, the add-on increased median allocation by 0.2–3.9 MiB per
-scan. In separate processes, peak RSS increased by 0.5–38.9 MiB. Across
-100 cancellations observed in JNI, median time to exit was 0.76 ms and
+**Median time (P50, ms)**
+
+| Platform | Decoder | WeChat | QQ | Douyin | Bilibili | Bilibili<br/>(repeat) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Pixel 9a · Android | System | 711 | 2,095 | 1,612 | 1,239 | 1,145 |
+| Pixel 9a · Android | libdeflate | 483 | 1,398 | 1,041 | 877 | 781 |
+| M2 Pro · macOS JVM | System | 668 | 1,454 | 1,556 | 1,044 | — |
+| M2 Pro · macOS JVM | libdeflate | 311 | 702 | 720 | 506 | — |
+| M2 Pro · macOS Native | System | 396 | 1,115 | 877 | 730 | — |
+| M2 Pro · macOS Native | libdeflate | 330 | 911 | 741 | 627 | — |
+
+**Tail latency (P95, ms)**
+
+| Platform | Decoder | WeChat | QQ | Douyin | Bilibili | Bilibili<br/>(repeat) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Pixel 9a · Android | System | 722 | 2,844 | 1,634 | 2,588 | 1,327 |
+| Pixel 9a · Android | libdeflate | 493 | 1,790 | 1,065 | 1,579 | 795 |
+| M2 Pro · macOS JVM | System | 688 | 1,463 | 1,561 | 1,069 | — |
+| M2 Pro · macOS JVM | libdeflate | 320 | 709 | 727 | 513 | — |
+| M2 Pro · macOS Native | System | 408 | 1,580 | 1,466 | 811 | — |
+| M2 Pro · macOS Native | libdeflate | 346 | 1,585 | 1,001 | 762 | — |
+
+**Reduction in median time**
+
+| Platform | WeChat | QQ | Douyin | Bilibili | Bilibili<br/>(repeat) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pixel 9a · Android | 32.0% | 33.3% | 35.5% | 29.2% | 31.8% |
+| M2 Pro · macOS JVM | 53.4% | 51.7% | 53.7% | 51.5% | — |
+| M2 Pro · macOS Native | 16.6% | 18.3% | 15.5% | 14.2% | — |
+
+</details>
+
+#### CPU time and memory on Pixel 9a
+
+The tables below cover the first Android runs. The paired Mac runs recorded latency only. Each memory figure uses MiB.
+
+**Median process CPU time per scan (ms)**
+
+| APK | DEX table<br/>System | DEX table<br/>libdeflate | Mixed<br/>System | Mixed<br/>libdeflate |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 633 | 382 | 818 | 497 |
+| QQ | 1,380 | 777 | 2,549 | 1,748 |
+| Douyin | 1,482 | 899 | 1,705 | 1,058 |
+| Bilibili | 969 | 576 | 1,331 | 1,001 |
+
+**Peak resident memory (RSS, MiB)**
+
+| APK | DEX table<br/>System | DEX table<br/>libdeflate | Mixed<br/>System | Mixed<br/>libdeflate |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 174.35 | 186.37 | 319.26 | 358.20 |
+| QQ | 196.68 | 201.11 | 375.73 | 376.45 |
+| Douyin | 206.52 | 207.00 | 334.41 | 340.58 |
+| Bilibili | 183.19 | 191.29 | 285.81 | 300.56 |
+
+We ran three scans in a fresh process for each configuration and read the high-water mark from `VmHWM`. The largest increase was 38.9 MiB for the WeChat mixed scan.
+
+**Process memory after three scans (PSS, MiB)**
+
+| APK | DEX table<br/>System | DEX table<br/>libdeflate | Mixed<br/>System | Mixed<br/>libdeflate |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 99.44 | 111.46 | 98.92 | 283.81 |
+| QQ | 121.95 | 126.30 | 147.61 | 212.11 |
+| Douyin | 131.70 | 132.34 | 137.71 | 142.14 |
+| Bilibili | 108.71 | 116.24 | 117.69 | 119.85 |
+
+PSS divides shared pages among processes. This single reading after the third scan depends on when garbage collection ran.
+
+**Median cumulative allocation per scan (MiB)**
+
+| APK | DEX table<br/>System | DEX table<br/>libdeflate | Mixed<br/>System | Mixed<br/>libdeflate |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 20.82 | 24.73 | 77.75 | 81.63 |
+| QQ | 28.25 | 29.65 | 246.39 | 247.80 |
+| Douyin | 30.30 | 30.52 | 97.31 | 97.50 |
+| Bilibili | 23.70 | 26.13 | 74.01 | 76.48 |
+
+ART counts all managed allocations during a scan, including objects it later reclaims. The add-on increased median allocation by 0.2–3.9 MiB.
+
+#### Cancellation and package size
+
+Across 100 cancellations observed in JNI, median time to exit was 0.76 ms and
 P95 was 2.07 ms. The arm64 library was 15,448 bytes. The universal
 four-ABI sample APK grew by 110,898 bytes including packaging and alignment.
 
@@ -908,22 +1238,70 @@ for core-only costs. The earlier comparisons below use the platform backends.
 
 ### Entry reads and XML decoding
 
-The table shows **before → after P50 in milliseconds** for each change
-on the four APKs. Each row isolates one operation. The browser DEX rows
-include decompression and CRC verification. The manifest rows start
-with uncompressed entry bytes. These reductions do not add up to a single
+Each table isolates one operation and compares **P50 in milliseconds**
+before and after the change. The browser DEX measurements include
+decompression and CRC verification. Manifest parsing starts with
+uncompressed entry bytes. These reductions do not add up to a single
 APK scan time.
 
-| Runtime and operation | WeChat | QQ | Douyin | Bilibili |
+<details>
+<summary>Entry reads, CRC32 and manifest parsing (6 tables)</summary>
+
+**Read all of `resources.arsc`**
+
+| APK | Pixel 9a<br/>Before | Pixel 9a<br/>After |
+| --- | ---: | ---: |
+| WeChat | 11.03 | 5.97 |
+| QQ | 16.12 | 8.99 |
+| Douyin | 21.28 | 12.22 |
+| Bilibili | 47.42 | 25.70 |
+
+**Read the largest stored asset**
+
+| APK | Pixel 9a<br/>Before | Pixel 9a<br/>After |
+| --- | ---: | ---: |
+| WeChat | 5.46 | 3.04 |
+| QQ | 19.13 | 11.11 |
+| Douyin | 2.75 | 1.53 |
+| Bilibili | 1.85 | 1.15 |
+
+**Stream the primary DEX to EOF**
+
+| APK | Pixel 9a<br/>Before | Pixel 9a<br/>After |
+| --- | ---: | ---: |
+| WeChat | 31.59 | 27.41 |
+| QQ | 41.23 | 33.50 |
+| Douyin | 26.22 | 22.71 |
+| Bilibili | 39.94 | 35.70 |
+
+**Copy DEX output directly**
+
+| APK | Chrome JS<br/>Before | Chrome JS<br/>After | Chrome Wasm<br/>Before | Chrome Wasm<br/>After |
 | --- | ---: | ---: | ---: | ---: |
-| Pixel · Read all of `resources.arsc` | 11.03 → 5.97 | 16.12 → 8.99 | 21.28 → 12.22 | 47.42 → 25.70 |
-| Pixel · Read the largest stored asset | 5.46 → 3.04 | 19.13 → 11.11 | 2.75 → 1.53 | 1.85 → 1.15 |
-| Pixel · Stream the primary DEX to EOF | 31.59 → 27.41 | 41.23 → 33.50 | 26.22 → 22.71 | 39.94 → 35.70 |
-| Chrome JS · Copy DEX output directly | 42.90 → 32.00 | 49.10 → 39.10 | 34.20 → 26.70 | 48.80 → 39.20 |
-| Chrome Wasm · Copy DEX output directly | 128.10 → 102.30 | 152.60 → 119.50 | 112.80 → 88.20 | 147.80 → 121.30 |
-| Chrome JS · Process eight CRC bytes at a time | 83.30 → 31.50 | 101.80 → 39.80 | 73.20 → 30.20 | 97.20 → 38.50 |
-| Chrome JS · Parse the full manifest | 6.40 → 5.40 | 4.40 → 3.80 | 7.10 → 6.20 | 3.80 → 3.30 |
-| macOS Release · Parse the full manifest | 4.36 → 4.07 | 2.64 → 2.27 | 6.97 → 6.22 | 2.46 → 1.80 |
+| WeChat | 42.90 | 32.00 | 128.10 | 102.30 |
+| QQ | 49.10 | 39.10 | 152.60 | 119.50 |
+| Douyin | 34.20 | 26.70 | 112.80 | 88.20 |
+| Bilibili | 48.80 | 39.20 | 147.80 | 121.30 |
+
+**Process eight bytes per CRC32 step**
+
+| APK | Chrome JS<br/>Before | Chrome JS<br/>After |
+| --- | ---: | ---: |
+| WeChat | 83.30 | 31.50 |
+| QQ | 101.80 | 39.80 |
+| Douyin | 73.20 | 30.20 |
+| Bilibili | 97.20 | 38.50 |
+
+**Parse the full manifest**
+
+| APK | Chrome JS<br/>Before | Chrome JS<br/>After | Apple M2 Pro｜Native Release<br/>Before | Apple M2 Pro｜Native Release<br/>After |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 6.40 | 5.40 | 4.36 | 4.07 |
+| QQ | 4.40 | 3.80 | 2.64 | 2.27 |
+| Douyin | 7.10 | 6.20 | 6.97 | 6.22 |
+| Bilibili | 3.80 | 3.30 | 2.46 | 1.80 |
+
+</details>
 
 Reading complete stored entries cut median cumulative allocation by
 about half on Android and JVM. This affects extraction. Sparse resource
@@ -942,20 +1320,69 @@ for P95, allocation counters, repeat runs and rejected variants.
 
 ### Platform changes on the primary DEX
 
-These paired measurements isolate one operation on `classes.dex` per APK.
-Each cell shows **before → after P50 in milliseconds**. The first three
-rows use macOS arm64 Release. The last three use the Pixel 9a. The
-measurements exclude archive opening and entry lookup. Each change
-has its own baseline, so the savings cannot be added together.
+Each table compares **P50 in milliseconds** for one operation on
+`classes.dex`, excluding archive opening and entry lookup. The Native
+tests used a macOS arm64 Release build on Apple M2 Pro. The Android
+tests ran on the Pixel 9a. Each change has its own baseline.
 
-| Operation | WeChat | QQ | Douyin | Bilibili |
-| --- | ---: | ---: | ---: | ---: |
-| Stream with zlib CRC32 | 40.11 → 18.88 | 49.89 → 26.79 | 34.09 → 15.63 | 47.63 → 23.09 |
-| Inflate directly into the result | 19.12 → 13.92 | 25.74 → 18.20 | 16.83 → 11.16 | 24.48 → 18.25 |
-| Visit all class descriptors | 23.33 → 19.45 | 26.57 → 19.95 | 19.48 → 14.59 | 27.07 → 22.64 |
-| Read an InputStream through EOF | 56.91 → 35.83 | 60.75 → 54.47 | 37.55 → 30.09 | 71.67 → 49.61 |
-| Decode a raw LZ4 block | 48.80 → 33.85 | 59.23 → 42.60 | 41.39 → 33.72 | 58.79 → 38.30 |
-| Extract 4 KiB from the middle | 49.00 → 36.51 | 58.48 → 46.31 | 43.01 → 35.12 | 57.08 → 41.35 |
+<details>
+<summary>Streaming, inflation, class traversal and LZ4 (6 tables)</summary>
+
+**Stream with zlib CRC32**
+
+| APK | Apple M2 Pro｜Native Release<br/>Before | Apple M2 Pro｜Native Release<br/>After |
+| --- | ---: | ---: |
+| WeChat | 40.11 | 18.88 |
+| QQ | 49.89 | 26.79 |
+| Douyin | 34.09 | 15.63 |
+| Bilibili | 47.63 | 23.09 |
+
+**Inflate directly into the result**
+
+| APK | Apple M2 Pro｜Native Release<br/>Before | Apple M2 Pro｜Native Release<br/>After |
+| --- | ---: | ---: |
+| WeChat | 19.12 | 13.92 |
+| QQ | 25.74 | 18.20 |
+| Douyin | 16.83 | 11.16 |
+| Bilibili | 24.48 | 18.25 |
+
+**Visit all class descriptors**
+
+| APK | Apple M2 Pro｜Native Release<br/>Before | Apple M2 Pro｜Native Release<br/>After |
+| --- | ---: | ---: |
+| WeChat | 23.33 | 19.45 |
+| QQ | 26.57 | 19.95 |
+| Douyin | 19.48 | 14.59 |
+| Bilibili | 27.07 | 22.64 |
+
+**Read an `InputStream` to EOF**
+
+| APK | Pixel 9a<br/>Before | Pixel 9a<br/>After |
+| --- | ---: | ---: |
+| WeChat | 56.91 | 35.83 |
+| QQ | 60.75 | 54.47 |
+| Douyin | 37.55 | 30.09 |
+| Bilibili | 71.67 | 49.61 |
+
+**Decode a raw LZ4 block**
+
+| APK | Pixel 9a<br/>Before | Pixel 9a<br/>After |
+| --- | ---: | ---: |
+| WeChat | 48.80 | 33.85 |
+| QQ | 59.23 | 42.60 |
+| Douyin | 41.39 | 33.72 |
+| Bilibili | 58.79 | 38.30 |
+
+**Extract 4 KiB from the middle**
+
+| APK | Pixel 9a<br/>Before | Pixel 9a<br/>After |
+| --- | ---: | ---: |
+| WeChat | 49.00 | 36.51 |
+| QQ | 58.48 | 46.31 |
+| Douyin | 43.01 | 35.12 |
+| Bilibili | 57.08 | 41.35 |
+
+</details>
 
 Reusing the pull reader's output block reduced median cumulative allocation
 by 91.0–91.4% on Android and 84.9–85.3% on the JVM. JVM median time fell
@@ -968,12 +1395,14 @@ We also tried the JVM two-buffer DEX reader on Android. Across all
 154 root DEX files, each APK took longer at the median. We kept the
 serial Android implementation.
 
-| Pixel 9a · DEX table query | Serial P50 / P95 (s) | Trial P50 / P95 (s) |
-| --- | ---: | ---: |
-| WeChat | 0.69 / 0.73 | 0.70 / 0.90 |
-| QQ | 1.43 / 1.85 | 1.60 / 2.03 |
-| Douyin | 1.60 / 3.12 | 1.97 / 2.19 |
-| Bilibili | 1.03 / 2.17 | 1.33 / 1.60 |
+**DEX table query on Pixel 9a (s)**
+
+| APK | Serial<br/>P50 | Serial<br/>P95 | Two-buffer trial<br/>P50 | Two-buffer trial<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 0.69 | 0.73 | 0.70 | 0.90 |
+| QQ | 1.43 | 1.85 | 1.60 | 2.03 |
+| Douyin | 1.60 | 3.12 | 1.97 | 2.19 |
+| Bilibili | 1.03 | 2.17 | 1.33 | 1.60 |
 
 See [measurement methods](benchmarks/market/README.md#platform-measurements),
 [operation timings and allocations](benchmarks/market/platform.csv)
@@ -989,16 +1418,50 @@ offsets, signing indicators, locales and default label. Indexed builds
 the full ZIP index. Overview keeps only the candidates for this query.
 Each operation had 7 warmups and 31 samples.
 
-| APK | Runtime | Identity | Basic | Full | Indexed | Overview |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat 8.0.81 | Pixel 9a | 9.63 / 13.19 | 10.12 / 13.37 | 15.67 / 30.88 | 29.15 / 42.28 | 20.38 / 28.66 |
-| QQ 9.5.0 | Pixel 9a | 9.10 / 13.41 | 9.22 / 16.09 | 10.76 / 15.90 | 33.61 / 51.98 | 20.73 / 28.76 |
-| Douyin 41.7.0 | Pixel 9a | 13.98 / 21.02 | 14.45 / 22.82 | 19.81 / 33.28 | 47.16 / 120.31 | 29.62 / 36.92 |
-| Bilibili 9.24.0 | Pixel 9a | 6.74 / 9.88 | 7.91 / 12.51 | 9.77 / 11.82 | 26.29 / 45.15 | 18.31 / 29.43 |
-| WeChat 8.0.81 | Mac JVM | 1.78 / 1.86 | 1.79 / 1.87 | 2.73 / 5.09 | 5.18 / 5.88 | 3.37 / 5.75 |
-| QQ 9.5.0 | Mac JVM | 1.88 / 2.11 | 1.91 / 2.19 | 2.64 / 3.06 | 9.30 / 11.19 | 5.39 / 5.91 |
-| Douyin 41.7.0 | Mac JVM | 2.80 / 3.03 | 2.77 / 3.47 | 3.90 / 4.47 | 10.35 / 13.02 | 5.94 / 7.67 |
-| Bilibili 9.24.0 | Mac JVM | 1.39 / 1.68 | 1.39 / 1.60 | 1.97 / 3.05 | 6.78 / 8.79 | 3.94 / 4.51 |
+**Identity**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat 8.0.81 | 9.63 | 13.19 | 1.78 | 1.86 |
+| QQ 9.5.0 | 9.10 | 13.41 | 1.88 | 2.11 |
+| Douyin 41.7.0 | 13.98 | 21.02 | 2.80 | 3.03 |
+| Bilibili 9.24.0 | 6.74 | 9.88 | 1.39 | 1.68 |
+
+**Basic**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat 8.0.81 | 10.12 | 13.37 | 1.79 | 1.87 |
+| QQ 9.5.0 | 9.22 | 16.09 | 1.91 | 2.19 |
+| Douyin 41.7.0 | 14.45 | 22.82 | 2.77 | 3.47 |
+| Bilibili 9.24.0 | 7.91 | 12.51 | 1.39 | 1.60 |
+
+**Full**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat 8.0.81 | 15.67 | 30.88 | 2.73 | 5.09 |
+| QQ 9.5.0 | 10.76 | 15.90 | 2.64 | 3.06 |
+| Douyin 41.7.0 | 19.81 | 33.28 | 3.90 | 4.47 |
+| Bilibili 9.24.0 | 9.77 | 11.82 | 1.97 | 3.05 |
+
+**Indexed overview**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat 8.0.81 | 29.15 | 42.28 | 5.18 | 5.88 |
+| QQ 9.5.0 | 33.61 | 51.98 | 9.30 | 11.19 |
+| Douyin 41.7.0 | 47.16 | 120.31 | 10.35 | 13.02 |
+| Bilibili 9.24.0 | 26.29 | 45.15 | 6.78 | 8.79 |
+
+**Single-pass overview**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat 8.0.81 | 20.38 | 28.66 | 3.37 | 5.75 |
+| QQ 9.5.0 | 20.73 | 28.76 | 5.39 | 5.91 |
+| Douyin 41.7.0 | 29.62 | 36.92 | 5.94 | 7.67 |
+| Bilibili 9.24.0 | 18.31 | 29.43 | 3.94 | 4.51 |
 
 Compared with the indexed query in the same build, `Apk.overview` used
 30.1% to 38.3% less time on the Pixel and 34.8% to 42.6% less time
@@ -1007,16 +1470,15 @@ on the desktop JVM. The ranges cover the four median timings.
 ### Overview on Native and web targets
 
 We also measured Kotlin/Native on macOS and JS and Wasm in headless
-Chrome 159. Each cell shows **P50 / P95 in ms**
-after 4 warmups and 21 samples. The browser opened a local Blob.
-Loading the Blob was outside the timing window.
+Chrome 159. Times are in milliseconds after 4 warmups and 21 samples.
+The browser opened a local Blob before timing began.
 
-| APK | macOS arm64 | Chrome JS | Chrome Wasm |
-| --- | ---: | ---: | ---: |
-| WeChat | 62.38 / 63.42 | 79.20 / 111.80 | 113.20 / 344.40 |
-| QQ | 91.40 / 103.06 | 98.40 / 113.40 | 198.00 / 408.50 |
-| Douyin | 117.75 / 126.37 | 130.60 / 152.00 | 145.20 / 161.30 |
-| Bilibili | 63.49 / 66.02 | 85.40 / 123.30 | 90.10 / 98.60 |
+| APK | Apple M2 Pro｜Native<br/>P50 | Apple M2 Pro｜Native<br/>P95 | Chrome JS<br/>P50 | Chrome JS<br/>P95 | Chrome Wasm<br/>P50 | Chrome Wasm<br/>P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| WeChat | 62.38 | 63.42 | 79.20 | 111.80 | 113.20 | 344.40 |
+| QQ | 91.40 | 103.06 | 98.40 | 113.40 | 198.00 | 408.50 |
+| Douyin | 117.75 | 126.37 | 130.60 | 152.00 | 145.20 | 161.30 |
+| Bilibili | 63.49 | 66.02 | 85.40 | 123.30 | 90.10 | 98.60 |
 
 We ran the browser tests again in reverse APK order. WeChat overview
 P95 fell to 78.0 ms on JS and 91.2 ms on Wasm. QQ Wasm P95 fell to
@@ -1036,12 +1498,23 @@ Each variant had 3 warmups and 21 samples. The
 [system and libdeflate comparison](#dex-table-scans-in-milliseconds)
 uses a separate set of paired runs.
 
-| APK | DEX files | Inflated MiB | Pixel serial | Mac serial | Mac two workers |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat | 18 | 183.43 | 0.60 / 0.61 | 0.63 / 0.64 | 0.35 / 0.36 |
-| QQ | 43 | 430.72 | 1.36 / 1.38 | 1.36 / 1.40 | 0.73 / 0.74 |
-| Douyin | 54 | 454.38 | 1.60 / 3.50 | 1.53 / 1.56 | 0.81 / 0.83 |
-| Bilibili | 39 | 322.77 | 1.14 / 1.26 | 1.01 / 1.03 | 0.56 / 0.56 |
+**Root DEX input sizes**
+
+| APK | DEX files | Inflated size (MiB) |
+| --- | ---: | ---: |
+| WeChat | 18 | 183.43 |
+| QQ | 43 | 430.72 |
+| Douyin | 54 | 454.38 |
+| Bilibili | 39 | 322.77 |
+
+**Scan time (s)**
+
+| APK | Pixel 9a<br/>Serial<br/>P50 | Pixel 9a<br/>Serial<br/>P95 | Apple M2 Pro<br/>JVM｜Serial<br/>P50 | Apple M2 Pro<br/>JVM｜Serial<br/>P95 | Apple M2 Pro<br/>JVM｜Two workers<br/>P50 | Apple M2 Pro<br/>JVM｜Two workers<br/>P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| WeChat | 0.60 | 0.61 | 0.63 | 0.64 | 0.35 | 0.36 |
+| QQ | 1.36 | 1.38 | 1.36 | 1.40 | 0.73 | 0.74 |
+| Douyin | 1.60 | 3.50 | 1.53 | 1.56 | 0.81 | 0.83 |
+| Bilibili | 1.14 | 1.26 | 1.01 | 1.03 | 0.56 | 0.56 |
 
 Compared with serial reads in the same run, desktop JVM read-ahead used
 44.7% to 47.1% less time across the four median timings. It uses a second
@@ -1059,16 +1532,38 @@ and 11 samples with a 512 MiB output budget. P95 is the slowest sample.
 See the [paired mixed scans](#mixed-dex-scans-in-milliseconds) for
 system and libdeflate timings in the same build.
 
-| APK | Pixel P50 / P95 | Mac JVM P50 / P95 | Pixel allocated MiB | Mac JVM allocated MiB |
-| --- | ---: | ---: | ---: | ---: |
-| WeChat | 0.72 / 0.74 | 0.66 / 0.66 | 83.9 | 67.4 |
-| QQ | 1.95 / 1.97 | 1.49 / 1.57 | 264.1 | 188.6 |
-| Douyin | 1.94 / 2.54 | 1.59 / 1.59 | 107.8 | 94.8 |
-| Bilibili | 1.40 / 2.72 | 1.06 / 1.07 | 81.6 | 71.1 |
+**Scan time (s)**
 
-Allocation is the median cumulative amount per invocation. It can exceed
-the live heap size. See the [mixed results](benchmarks/market/mixed.csv)
-for byte counters and sampled heap growth.
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 0.72 | 0.74 | 0.66 | 0.66 |
+| QQ | 1.95 | 1.97 | 1.49 | 1.57 |
+| Douyin | 1.94 | 2.54 | 1.59 | 1.59 |
+| Bilibili | 1.40 | 2.72 | 1.06 | 1.07 |
+
+**Median cumulative allocation per scan (MiB)**
+
+| APK | Pixel 9a | Apple M2 Pro｜JVM |
+| --- | ---: | ---: |
+| WeChat | 83.9 | 67.4 |
+| QQ | 264.1 | 188.6 |
+| Douyin | 107.8 | 94.8 |
+| Bilibili | 81.6 | 71.1 |
+
+**Sampled heap growth (MiB)**
+
+| APK | Pixel 9a | Apple M2 Pro｜JVM |
+| --- | ---: | ---: |
+| WeChat | 84.6 | 61.2 |
+| QQ | 174.4 | 99.5 |
+| Douyin | 66.9 | 71.6 |
+| Bilibili | 81.7 | 46.7 |
+
+Cumulative allocation counts bytes allocated during a scan and can
+exceed the live heap size. In a separate pass, the sampler checked
+managed heap growth every 2 ms and at completion. It can miss short
+peaks. See the [mixed results](benchmarks/market/mixed.csv) for the
+byte counters. These earlier runs used the platform decoders.
 
 The [reverse-order run](benchmarks/market/repeat.csv) showed variation
 in both directions. Bilibili P95 fell from 2.72 s to 1.24 s, while WeChat
@@ -1076,17 +1571,59 @@ P95 rose from 0.74 s to 1.09 s. The table shows the first run.
 
 ### DEX header reads and class enumeration
 
-These Pixel 9a measurements use the same four APKs. Each cell shows
-**P50 / P95**. Fresh index and Selective each open a new archive.
-Existing index reuses an archive after calling `entries()`. All three
-measure `dexFiles()`.
+These Pixel 9a measurements use the same four APKs. Fresh index and
+Selective scan each open a new archive. Existing index reuses an archive
+after calling `entries()`. All three measure `dexFiles()`.
 
-| APK | Fresh index ms | Selective ms | Existing index ms | All classes s | First 64 classes ms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| WeChat | 16.15 / 25.31 | 10.11 / 13.31 | 2.33 / 3.78 | 0.66 / 0.68 | 32.39 / 37.96 |
-| QQ | 27.34 / 38.48 | 14.03 / 22.84 | 4.71 / 6.34 | 1.50 / 1.52 | 28.34 / 37.38 |
-| Douyin | 26.19 / 32.46 | 15.89 / 18.36 | 5.28 / 5.95 | 1.65 / 1.66 | 29.02 / 33.27 |
-| Bilibili | 17.00 / 24.48 | 8.97 / 12.33 | 3.42 / 8.91 | 1.11 / 1.12 | 43.40 / 44.89 |
+<details>
+<summary>Header queries and class enumeration (5 tables)</summary>
+
+**Fresh index (ms)**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 |
+| --- | ---: | ---: |
+| WeChat | 16.15 | 25.31 |
+| QQ | 27.34 | 38.48 |
+| Douyin | 26.19 | 32.46 |
+| Bilibili | 17.00 | 24.48 |
+
+**Selective scan (ms)**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 |
+| --- | ---: | ---: |
+| WeChat | 10.11 | 13.31 |
+| QQ | 14.03 | 22.84 |
+| Douyin | 15.89 | 18.36 |
+| Bilibili | 8.97 | 12.33 |
+
+**Existing index (ms)**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 |
+| --- | ---: | ---: |
+| WeChat | 2.33 | 3.78 |
+| QQ | 4.71 | 6.34 |
+| Douyin | 5.28 | 5.95 |
+| Bilibili | 3.42 | 8.91 |
+
+**Enumerate all classes (s)**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 |
+| --- | ---: | ---: |
+| WeChat | 0.66 | 0.68 |
+| QQ | 1.50 | 1.52 |
+| Douyin | 1.65 | 1.66 |
+| Bilibili | 1.11 | 1.12 |
+
+**Stop after 64 classes (ms)**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 |
+| --- | ---: | ---: |
+| WeChat | 32.39 | 37.96 |
+| QQ | 28.34 | 37.38 |
+| Douyin | 29.02 | 33.27 |
+| Bilibili | 43.40 | 44.89 |
+
+</details>
 
 `visitDexClasses` returned 1,702,942 class descriptors in total. Before
 timing, we hashed each DEX path and header offset once, followed by
@@ -1105,12 +1642,39 @@ These historical runs alternated each baseline and candidate in the
 same test build. Each pair produced matching results. The fresh reads
 and mixed queries above come from a separate run.
 
-| Workload | Runtime | Median time change | Median allocation reduction |
-| --- | --- | --- | --- |
-| Mixed DEX scan | Pixel 9a | 12.4% to 26.2% faster | 55.7% to 75.4% |
-| Mixed DEX scan | Mac JVM | 0.7% slower to 3.4% faster | 53.8% to 71.0% |
-| Blob overview | Chrome JS | 26.5% to 29.9% faster | Unmeasured |
-| Blob overview | Chrome Wasm | 27.0% to 38.3% faster | Unmeasured |
+<details>
+<summary>Earlier DEX and browser comparisons (3 tables)</summary>
+
+**Mixed DEX scan｜P50 reduction**
+
+| APK | Pixel 9a | Apple M2 Pro｜JVM |
+| --- | ---: | ---: |
+| WeChat | 15.0% | 2.1% |
+| QQ | 26.2% | 3.4% |
+| Douyin | 12.4% | 0.4% |
+| Bilibili | 15.3% | -0.7% |
+
+**Mixed DEX scan｜Median allocation reduction**
+
+| APK | Pixel 9a | Apple M2 Pro｜JVM |
+| --- | ---: | ---: |
+| WeChat | 55.7% | 53.8% |
+| QQ | 71.8% | 68.1% |
+| Douyin | 58.1% | 53.9% |
+| Bilibili | 75.4% | 71.0% |
+
+**Blob overview｜P50 reduction**
+
+| APK | Chrome JS | Chrome Wasm |
+| --- | ---: | ---: |
+| WeChat | 26.5% | 27.0% |
+| QQ | 29.9% | 37.7% |
+| Douyin | 28.6% | 35.0% |
+| Bilibili | 28.6% | 38.3% |
+
+A negative reduction means a longer median time. Browser allocation was not measured.
+
+</details>
 
 The DEX projection avoids temporary objects for unselected fields.
 The browser batches small ZIP header reads, limits read-ahead during
@@ -1121,15 +1685,27 @@ P50, P95, allocation, the exact query and measurement limits.
 ### Repeated Basic reads
 
 Each path reuses an open archive and its ZIP index. A cache hit avoids
-all additional reads and inflation. The hit columns use microseconds.
-Each variant had 7 warmups and 31 samples.
+all additional reads and inflation. Uncached reads are in milliseconds
+and cache hits are in microseconds. Each variant had 7 warmups and
+31 samples.
 
-| APK | Pixel uncached ms | Pixel hit µs | Mac uncached ms | Mac hit µs |
+**Uncached read (ms)**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
 | --- | ---: | ---: | ---: | ---: |
-| WeChat | 2.35 / 5.26 | 14.24 / 68.69 | 1.03 / 1.07 | 1.75 / 3.08 |
-| QQ | 1.56 / 1.95 | 8.22 / 37.68 | 0.76 / 0.83 | 4.54 / 9.50 |
-| Douyin | 2.37 / 4.05 | 10.09 / 29.30 | 1.17 / 1.29 | 2.83 / 16.88 |
-| Bilibili | 1.48 / 2.10 | 7.08 / 30.96 | 0.69 / 0.78 | 2.96 / 9.88 |
+| WeChat | 2.35 | 5.26 | 1.03 | 1.07 |
+| QQ | 1.56 | 1.95 | 0.76 | 0.83 |
+| Douyin | 2.37 | 4.05 | 1.17 | 1.29 |
+| Bilibili | 1.48 | 2.10 | 0.69 | 0.78 |
+
+**Cache hit (µs)**
+
+| APK | Pixel 9a<br/>P50 | Pixel 9a<br/>P95 | Apple M2 Pro｜JVM<br/>P50 | Apple M2 Pro｜JVM<br/>P95 |
+| --- | ---: | ---: | ---: | ---: |
+| WeChat | 14.24 | 68.69 | 1.75 | 3.08 |
+| QQ | 8.22 | 37.68 | 4.54 | 9.50 |
+| Douyin | 10.09 | 29.30 | 2.83 | 16.88 |
+| Bilibili | 7.08 | 30.96 | 2.96 | 9.88 |
 
 The [benchmark guide](benchmarks/market/README.md) covers input hashes,
 reproduction, memory use and the historical baseline.
