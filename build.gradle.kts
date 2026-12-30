@@ -140,7 +140,7 @@ kotlin {
                 kotlin.srcDir(reference.map { it.dir("kotlin") })
                 dependencies {
                     implementation(files(reference.map { it.file("axml.jar") }))
-                    implementation("androidx.collection:collection:1.5.0")
+                    implementation("androidx.collection:collection:1.7.0")
                     implementation("androidx.core:core:1.16.0")
                     implementation("com.jakewharton.timber:timber:5.0.1")
                     implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0")
