@@ -82,7 +82,7 @@ implementation("io.github.libchecker:kapk-libdeflate:0.2.3")
 
 | Target | How the add-on works |
 | --- | --- |
-| Android API 26+ | The AAR includes arm64-v8a, armeabi-v7a, x86 and x86_64 libraries and R8 consumer rules. No app setup is required. |
+| Android API 24+ | The AAR includes arm64-v8a, armeabi-v7a, x86 and x86_64 libraries and R8 consumer rules. No app setup is required. |
 | Desktop JVM | The JAR loads one library from a private temporary directory on macOS or glibc Linux (x64 and arm64), or Windows x64. |
 | Kotlin/Native | The KLIB links the decoder statically on the Apple, Linux and Windows targets listed below. |
 | Browser JS and Wasm | The dependency resolves in `commonMain`. Both targets keep using the browser's `DecompressionStream("deflate-raw")`. |
@@ -137,7 +137,7 @@ the published modules and `-PkapkAccelerated` to include the add-on.
 
 | Platform | Target | Inputs |
 | --- | --- | --- |
-| Android API 26+ and desktop JVM | Android, `jvm` | File path, byte array, custom source |
+| Android API 24+ and desktop JVM | Android, `jvm` | File path, byte array, custom source |
 | macOS on Apple silicon | `macosArm64` | File path, byte array, custom source |
 | iOS devices and Apple silicon simulators | `iosArm64`, `iosSimulatorArm64` | File path, byte array, custom source |
 | Linux | `linuxArm64`, `linuxX64` | File path, byte array, custom source |
@@ -159,7 +159,7 @@ It already exports the core API. Link only one framework.
 ## Build and test
 
 Use a JDK 17 toolchain, Android SDK Platform 36, Chrome, and an Android
-device or emulator running API 26 or later. Set `ANDROID_HOME` to the SDK
+device or emulator running API 24 or later. Set `ANDROID_HOME` to the SDK
 directory and select a device from `adb devices`. The Apple tasks require
 an Apple silicon Mac and Xcode. The iOS tests also need a simulator runtime.
 

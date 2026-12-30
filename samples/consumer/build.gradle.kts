@@ -11,7 +11,7 @@ kotlin {
     android {
         namespace = "dev.kapk.sample"
         compileSdk = 36
-        minSdk = 26
+        minSdk = 24
     }
     jvm()
     val mac = macosArm64()

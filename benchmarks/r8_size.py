@@ -1,4 +1,4 @@
-"""Measure an Android API 26 consumer with and without the kapk manifest path."""
+"""Measure an Android consumer with and without the kapk manifest path."""
 import argparse
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import zipfile
 import zlib
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--min-api", type=int, default=24, help="minimum Android API level (default: 24)")
 parser.add_argument("--dex", action="store_true", help="compare DEX call graphs as well")
 parser.add_argument("--scan", action="store_true", help="measure the combined scan and opt-in index")
 parser.add_argument("--overview", action="store_true", help="measure the one-shot APK overview")
@@ -146,7 +147,7 @@ public class Consumer {
     out = folder / "out.zip"
     subprocess.run([
         "java", "-Xmx2g", "-cp", r8, "com.android.tools.r8.R8",
-        "--min-api", "26", "--release", "--lib", android, "--pg-conf", rules, "--output", out,
+        "--min-api", str(args.min_api), "--release", "--lib", android, "--pg-conf", rules, "--output", out,
         folder / "Consumer.class", *inputs,
     ], check=True)
     with zipfile.ZipFile(out) as archive:
