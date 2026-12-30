@@ -138,7 +138,7 @@ internal fun runMarket(
     parallel: (suspend ApkArchive.(DexScanQuery) -> DexArchiveResult)? = null,
     allocated: () -> Long,
 ) = runBlocking {
-    require(mode in setOf("probe", "archive", "dex", "mixed") && files.isNotEmpty())
+    require((mode in setOf("probe", "archive", "dex", "mixed") || mode in entryModes) && files.isNotEmpty())
     println("MARKET env mode=$mode vm=${System.getProperty("java.vm.name")} version=${System.getProperty("java.version")} " +
         "heap=${Runtime.getRuntime().maxMemory()}")
     for (file in files) {
@@ -146,6 +146,10 @@ internal fun runMarket(
         val hash = file.sha256()
         val key = hash.take(12)
         println("MARKET input $key bytes=${file.length()} sha256=$hash")
+        if (mode in entryModes) {
+            measureEntryQueries(file, key, mode, allocated)
+            continue
+        }
         if (mode == "mixed") {
             val options = ApkOptions(outputBytes = 512L * 1024 * 1024)
             val digest = mixedReference(file, key, options)

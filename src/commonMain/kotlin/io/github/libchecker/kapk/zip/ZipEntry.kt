@@ -71,6 +71,7 @@ internal suspend fun ZipDirectory.scan(
     maxNameBytes: Long,
     wanted: ByteArray? = null,
     prefixes: List<ByteArray>? = null,
+    suffix: ByteArray? = null,
     visit: (ApkEntry) -> Unit,
 ) {
     val directory = source.slice(offset, size)
@@ -133,7 +134,11 @@ internal suspend fun ZipDirectory.scan(
         val skip = when {
             extra.mayRename(flags) -> false
             wanted != null -> nameLength != wanted.size || !fields.startsWith(wanted)
-            prefixes != null -> prefixes.none { it.size <= nameLength && fields.startsWith(it) }
+            prefixes != null && prefixes.none { it.size <= nameLength && fields.startsWith(it) } -> true
+            suffix != null -> {
+                val at = nameStart + nameLength - suffix.size
+                at < nameStart || suffix.indices.any { fields.byteAt(at + it) != (suffix[it].toInt() and 255) }
+            }
             else -> false
         }
         if (skip) {

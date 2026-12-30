@@ -42,6 +42,23 @@ private class CountingRanges(val bytes: ByteArray) : RangeSource {
 }
 
 class RangeBatchTest {
+    @Test fun offsetBatchesPreserveCallerOrderAndValidateOwnershipBeforeReading() = runTest {
+        val members = List(70) { member("lib/x86/lib$it.so", byteArrayOf(5)) }
+        val zip = ZipFixture(*members.toTypedArray()).bytes
+        val foreign = Apk.open(zip).use { it.entries().getOrThrow().first() }
+        val source = CountingRanges(zip)
+        Apk.openOwned(source, ApkOptions()).use { apk ->
+            val selected = apk.nativeLibraryEntries().getOrThrow().reversed()
+            assertTrue(apk.dataOffsets(selected + foreign) is ParseResult.Failure)
+            assertTrue(source.batches.isEmpty())
+            val offsets = apk.dataOffsets(selected).getOrThrow()
+            assertEquals(listOf(64, 6), source.batches.map { it.size })
+            assertEquals(selected.map { apk.dataOffset(it).getOrThrow() }, offsets.values.toList())
+            source.stop = true
+            assertFailsWith<CancellationException> { apk.dataOffsets(selected) }
+        }
+    }
+
     @Test fun slicesChargeExactlyOnceAndCancellationKeepsTheReservation() = runTest {
         val source = CountingRanges(ByteArray(40) { it.toByte() })
         val budget = ReadBudget(12, 0)

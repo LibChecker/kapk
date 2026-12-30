@@ -95,7 +95,11 @@ internal class ZipArchive private constructor(
     }
 
     /** Scan without retaining unrelated entries. A failed scan never publishes a partial index. */
-    suspend fun select(prefixes: List<ByteArray>? = null, include: (ApkEntry) -> Boolean): List<ApkEntry> {
+    suspend fun select(
+        prefixes: List<ByteArray>? = null,
+        suffix: ByteArray? = null,
+        include: (ApkEntry) -> Boolean,
+    ): List<ApkEntry> {
         val cached = lock.withLock { complete }
         val context = currentCoroutineContext()
         val selected = mutableListOf<ApkEntry>()
@@ -103,7 +107,7 @@ internal class ZipArchive private constructor(
             context.ensureActive()
             if (include(it)) selected.add(it)
         }
-        if (cached == null) directory.scan(source, owner, maxNameBytes, prefixes = prefixes, visit = visit)
+        if (cached == null) directory.scan(source, owner, maxNameBytes, prefixes = prefixes, suffix = suffix, visit = visit)
         else cached.entries.forEach(visit)
         context.ensureActive()
         return selected
@@ -213,12 +217,15 @@ internal class ZipArchive private constructor(
         require(data.readU32Le() == 0x08074b50L && matches()) { "Invalid data descriptor" }
     }
 
-    /** Random access for stored entries. A slice alone does not certify the CRC. */
-    suspend fun storedSource(entry: ApkEntry, header: BinaryReader? = null): BoundedSource {
+    suspend fun storedDataOffset(entry: ApkEntry, header: BinaryReader? = null): Long {
         require(entry.method == 0 && entry.compressedSize == entry.size)
         if (entry.flags and 0x41 != 0) throw UnsupportedOperationException("Encrypted ZIP entry")
-        return source.slice(dataOffset(entry, header), entry.size)
+        return dataOffset(entry, header)
     }
+
+    /** Random access for stored entries. A slice alone does not certify the CRC. */
+    suspend fun storedSource(entry: ApkEntry, header: BinaryReader? = null): BoundedSource =
+        source.slice(storedDataOffset(entry, header), entry.size)
 
     suspend fun readBytes(entry: ApkEntry, limit: Int, bulk: Boolean = true): ByteArray {
         require(entry.owner === owner && limit >= 0)
