@@ -758,47 +758,77 @@ zero disables read-ahead. The default `scanDex` always runs serially.
 
 ## Architecture
 
-All targets share the Kotlin parsers. Platform adapters handle file
-access and raw DEFLATE. The browser SDK and Swift framework call the
-same readers.
+All targets, including the Swift framework and browser SDK, use the Kotlin
+parsers in `kapk`. Platform adapters provide file access and decompression.
 
 ```mermaid
 flowchart TB
-    Local["Android, JVM, Native<br/>File handles via Okio"]
-    Web["Browser JS and Wasm<br/>Blob slices and streams"]
+    accTitle: How kapk reads an APK
+    accDescr: Each open archive has one read session. The ZIP directory gives access to selected APKs, binary XML, resources, DEX and ELF.
+    Local["Android, JVM and Native<br/>Files via Okio"]
+    Web["Browser JS and Wasm<br/>File or Blob slices"]
     Memory["All targets<br/>Bytes or custom sources"]
-    Session["ReadSession<br/>Pages and byte budgets"]
-    Zip["ZIP32 and ZIP64<br/>Scan or reuse the index"]
-    Local --> Session
+    Local --> Session["ReadSession<br/>Pages and byte budgets"]
     Web --> Session
     Memory --> Session
-    Session --> Zip
-    Zip --> Archive["ApkArchive<br/>Entry reads and offsets"]
-    Zip --> Set["ApkSet from APKS or XAPK<br/>Selected member archives"]
-    Set --> Archive
-    Archive --> XML["Binary XML<br/>AXML events"]
-    Archive --> ARSC["Resources<br/>ARSC configurations"]
-    Archive --> DEX["DexView<br/>Tables and instructions"]
-    Archive --> Native["Native libraries<br/>ZIP offsets and ELF"]
-    Archive --> Signing["Signing blocks<br/>Structure only"]
-    XML --> Manifest["Manifest fields<br/>Bounded result cache"]
-    Manifest --> Values["ResourceResolver<br/>Labels, paths and aliases"]
+    Session --> Zip["ZIP32 and ZIP64<br/>Scan or reuse the index"]
+    Zip --> Archive["ApkArchive<br/>Offsets and signing blocks"]
+    Archive --> Container["ApkContainer<br/>APKS or XAPK"]
+    Container --> Set["ApkSet<br/>Base and splits"]
+    Archive --> Entries["ZIP entry reads<br/>Optional libdeflate"]
+    Entries --> XML["Binary XML<br/>AXML events"]
+    Entries --> ARSC["ARSC<br/>Configurations"]
+    Entries --> DEX["DexView<br/>Tables and code"]
+    Entries --> ELF["Native libraries<br/>ELF segments"]
+    XML --> Manifest["Manifest fields<br/>Bounded cache"]
+    Manifest --> Values["ResourceResolver<br/>Labels, paths, aliases"]
     ARSC --> Values
-    DEX --> Evidence["Batch queries<br/>Optional caller index"]
+    DEX --> Evidence["Batch queries<br/>Optional index"]
 
     classDef input fill:#e6f3f0,stroke:#327568,color:#123e39
     classDef core fill:#e9efff,stroke:#5069aa,color:#152f63
     classDef reader fill:#f4f5f7,stroke:#7b8492,color:#252d3a
     class Local,Web,Memory input
-    class Session,Zip,Archive,Set core
-    class XML,ARSC,DEX,Native,Signing,Manifest,Values,Evidence reader
+    class Session,Zip,Archive,Container,Set,Entries core
+    class XML,ARSC,DEX,ELF,Manifest,Values,Evidence reader
 ```
 
-For a package name, `Apk.identity` locates the central directory and
-reads the manifest. It leaves resource tables and DEX files untouched.
-For several queries, keep one `ApkArchive` open to reuse the index.
-Selected nested APKs have their own indexes and share the outer byte
-budget. Each result reports whether that query completed.
+`Apk.identity` reads only the manifest after locating the central directory.
+For several queries, keep one `ApkArchive` open to reuse the index. Each
+selected nested APK has its own index and shares the outer byte budget.
+Each query reports whether its result is complete.
+
+### ZIP entry reads
+
+The core chooses a decoder before reading compressed input. Adding
+[`kapk-libdeflate`](#optional-libdeflate) enables the accelerated path for
+eligible whole entries when the workspace fits the remaining limits.
+
+```mermaid
+flowchart TB
+    accTitle: How kapk reads a ZIP entry
+    accDescr: Stored entries use direct reads. Eligible DEFLATED entries use the optional libdeflate decoder when available. All other DEFLATED entries use the platform decoder.
+    Entry["ZIP entry"] -->|STORED| Stored["Bounded slice<br/>Direct reads"]
+    Entry -->|DEFLATED| Choice{"Eligible read and<br/>add-on available?"}
+    Choice -->|No| Platform["Platform decoder<br/>Inflater, zlib or browser API"]
+    Choice -->|Yes| Addon["kapk-libdeflate<br/>JNI or C interop"]
+    Stored --> Data["Entry bytes<br/>Size and CRC on full reads"]
+    Platform --> Data
+    Addon --> Data
+
+    classDef core fill:#e9efff,stroke:#5069aa,color:#152f63
+    classDef builtin fill:#f4f5f7,stroke:#7b8492,color:#252d3a
+    classDef optional fill:#e6f3f0,stroke:#327568,color:#123e39
+    class Entry,Choice,Data core
+    class Stored,Platform builtin
+    class Addon optional
+```
+
+Android and JVM use `Inflater` by default. Kotlin/Native uses zlib.
+Browser JS and Wasm require `DecompressionStream("deflate-raw")`.
+Prefix reads, streams, nested APKs and active JVM read-ahead stay on the
+platform path. A prefix cannot establish the CRC of the whole entry.
+A failed decode never triggers a second attempt with another decoder.
 
 ## Benchmarks
 
@@ -809,26 +839,61 @@ archive.
 
 ### Full DEX scans with libdeflate
 
-These are **system → add-on median milliseconds (time saved)** for 0.2.3.
-Each timed scan opens the file, reads the directory, inflates the root DEX
-entries, checks sizes and CRCs, runs the query and closes the archive.
-The table query looks for a class, a pool string and build markers. The
-mixed query also reads metadata and inspects instruction operands.
+We measured serial scans with both decoders in the same kapk 0.2.3 build.
+**System** uses the platform decoder. **libdeflate** uses the
+[optional add-on](#optional-libdeflate) for eligible entries. Both paths
+open the archive, read the directory, inflate every root DEX, check size
+and CRC, run the query and close the archive. All 154 DEX files matched
+byte for byte. The add-on handled 152 of them. Two Bilibili entries were
+below the 1 MiB threshold.
 
-| Runtime and query | WeChat | QQ | Douyin | Bilibili |
-| --- | ---: | ---: | ---: | ---: |
-| Pixel 9a · Table | 631 → 381 (39.7%) | 1,359 → 774 (43.0%) | 1,477 → 892 (39.6%) | 956 → 577 (39.6%) |
-| Pixel 9a · Mixed | 711 → 483 (32.0%) | 2,095 → 1,398 (33.3%) | 1,612 → 1,041 (35.5%) | 1,239 → 877 (29.2%) |
-| Mac JVM · Table | 639 → 281 (56.1%) | 1,406 → 619 (56.0%) | 1,514 → 678 (55.3%) | 985 → 445 (54.8%) |
-| Mac JVM · Mixed | 668 → 311 (53.4%) | 1,454 → 702 (51.7%) | 1,556 → 720 (53.7%) | 1,044 → 506 (51.5%) |
-| macOS Native · Table | 339 → 269 (20.8%) | 694 → 535 (22.8%) | 764 → 610 (20.2%) | 545 → 430 (21.0%) |
-| macOS Native · Mixed | 396 → 330 (16.6%) | 1,115 → 911 (18.3%) | 877 → 741 (15.5%) | 730 → 627 (14.2%) |
+Times are **P50 / P95 in milliseconds**, rounded to the nearest millisecond.
+The reduction compares unrounded medians. For each APK and query, we ran
+15 pairs on Android and 9 on each Mac runtime.
 
-The Android release build ran 15 pairs per query, and each Mac runtime ran
-9 pairs. The first Bilibili mixed run fell short of 30%. A separate 21-pair
-repeat starting in reverse order measured 1,145 → 781 ms (31.8%). All 154
-DEX files matched byte for byte. The decoder handled 152 of them. Two
-Bilibili entries were under 1 MiB.
+#### DEX table scans in milliseconds
+
+The query checks a class definition, a pool string and D8/R8 build markers.
+
+| Runtime | APK | System P50 / P95 | libdeflate P50 / P95 | P50 reduction |
+| --- | --- | ---: | ---: | ---: |
+| Pixel 9a | WeChat | 631 / 644 | 381 / 393 | 39.7% |
+| Pixel 9a | QQ | 1,359 / 1,384 | 774 / 790 | 43.0% |
+| Pixel 9a | Douyin | 1,477 / 1,492 | 892 / 908 | 39.6% |
+| Pixel 9a | Bilibili | 956 / 975 | 577 / 597 | 39.6% |
+| Mac JVM | WeChat | 639 / 662 | 281 / 292 | 56.1% |
+| Mac JVM | QQ | 1,406 / 1,443 | 619 / 677 | 56.0% |
+| Mac JVM | Douyin | 1,514 / 1,531 | 678 / 700 | 55.3% |
+| Mac JVM | Bilibili | 985 / 993 | 445 / 559 | 54.8% |
+| macOS Native | WeChat | 339 / 380 | 269 / 328 | 20.8% |
+| macOS Native | QQ | 694 / 700 | 535 / 542 | 22.8% |
+| macOS Native | Douyin | 764 / 768 | 610 / 623 | 20.2% |
+| macOS Native | Bilibili | 545 / 677 | 430 / 447 | 21.0% |
+
+#### Mixed DEX scans in milliseconds
+
+The query reads Kotlin metadata, checks class prefixes and build markers,
+and inspects string and method operands. On the Pixel, Bilibili fell just
+short of a 30% reduction on the first run. The separate repeat used 21
+pairs and reversed the starting order.
+
+| Runtime | APK | System P50 / P95 | libdeflate P50 / P95 | P50 reduction |
+| --- | --- | ---: | ---: | ---: |
+| Pixel 9a | WeChat | 711 / 722 | 483 / 493 | 32.0% |
+| Pixel 9a | QQ | 2,095 / 2,844 | 1,398 / 1,790 | 33.3% |
+| Pixel 9a | Douyin | 1,612 / 1,634 | 1,041 / 1,065 | 35.5% |
+| Pixel 9a | Bilibili | 1,239 / 2,588 | 877 / 1,579 | 29.2% |
+| Pixel 9a | Bilibili (repeat) | 1,145 / 1,327 | 781 / 795 | 31.8% |
+| Mac JVM | WeChat | 668 / 688 | 311 / 320 | 53.4% |
+| Mac JVM | QQ | 1,454 / 1,463 | 702 / 709 | 51.7% |
+| Mac JVM | Douyin | 1,556 / 1,561 | 720 / 727 | 53.7% |
+| Mac JVM | Bilibili | 1,044 / 1,069 | 506 / 513 | 51.5% |
+| macOS Native | WeChat | 396 / 408 | 330 / 346 | 16.6% |
+| macOS Native | QQ | 1,115 / 1,580 | 911 / 1,585 | 18.3% |
+| macOS Native | Douyin | 877 / 1,466 | 741 / 1,001 | 15.5% |
+| macOS Native | Bilibili | 730 / 811 | 627 / 762 | 14.2% |
+
+#### Memory, cancellation and package size
 
 On the Pixel, the add-on increased median allocation by 0.2–3.9 MiB per
 scan. In separate processes, peak RSS increased by 0.5–38.9 MiB. Across
@@ -836,8 +901,8 @@ scan. In separate processes, peak RSS increased by 0.5–38.9 MiB. Across
 P95 was 2.07 ms. The arm64 library was 15,448 bytes. The universal
 four-ABI sample APK grew by 110,898 bytes including packaging and alignment.
 
-See the [paired CSV](benchmarks/market/libdeflate.csv) for P95, CPU time
-and memory, the [test method](benchmarks/market/README.md#optional-libdeflate)
+See the [paired CSV](benchmarks/market/libdeflate.csv) for precise timings,
+CPU time and memory, the [test method](benchmarks/market/README.md#optional-libdeflate)
 for reproduction and the [R8 comparison](benchmarks/README.md#r8-size-for-the-same-consumer)
 for core-only costs. The earlier comparisons below use the platform backends.
 
@@ -967,7 +1032,9 @@ The batch checks a class definition, a pool string and D8/R8 prefixes
 across every root DEX. It does not walk method bodies. Every root DEX
 in these inputs uses DEFLATE. The cumulative output budget was 512 MiB
 for this batch. The fresh archive queries used the default byte budgets.
-Each variant had 3 warmups and 21 samples.
+Each variant had 3 warmups and 21 samples. The
+[system and libdeflate comparison](#dex-table-scans-in-milliseconds)
+uses a separate set of paired runs.
 
 | APK | DEX files | Inflated MiB | Pixel serial | Mac serial | Mac two workers |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -989,6 +1056,8 @@ This serial query reads Kotlin metadata, examines class prefixes and
 build markers, and checks string and method operands. A pass over all
 four APKs visited 1,916,310 instructions. Each runtime had 3 warmups
 and 11 samples with a 512 MiB output budget. P95 is the slowest sample.
+See the [paired mixed scans](#mixed-dex-scans-in-milliseconds) for
+system and libdeflate timings in the same build.
 
 | APK | Pixel P50 / P95 | Mac JVM P50 / P95 | Pixel allocated MiB | Mac JVM allocated MiB |
 | --- | ---: | ---: | ---: | ---: |
